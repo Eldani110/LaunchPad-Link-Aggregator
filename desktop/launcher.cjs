@@ -747,6 +747,7 @@ function getBrowserCandidates() {
       {
         id: "chrome",
         name: "Google Chrome",
+        bundleId: "com.google.Chrome",
         localState: path.join(appSupport, "Google", "Chrome", "Local State"),
         appBundles: macAppBundles("Google Chrome.app"),
         binaries: macAppBundles("Google Chrome.app").map((a) =>
@@ -756,6 +757,7 @@ function getBrowserCandidates() {
       {
         id: "chrome-beta",
         name: "Google Chrome Beta",
+        bundleId: "com.google.Chrome.beta",
         localState: path.join(appSupport, "Google", "Chrome Beta", "Local State"),
         appBundles: macAppBundles("Google Chrome Beta.app"),
         binaries: macAppBundles("Google Chrome Beta.app").map((a) =>
@@ -765,6 +767,7 @@ function getBrowserCandidates() {
       {
         id: "chrome-canary",
         name: "Google Chrome Canary",
+        bundleId: "com.google.Chrome.canary",
         localState: path.join(appSupport, "Google", "Chrome Canary", "Local State"),
         appBundles: macAppBundles("Google Chrome Canary.app"),
         binaries: macAppBundles("Google Chrome Canary.app").map((a) =>
@@ -774,6 +777,7 @@ function getBrowserCandidates() {
       {
         id: "brave",
         name: "Brave",
+        bundleId: "com.brave.Browser",
         localState: path.join(appSupport, "BraveSoftware", "Brave-Browser", "Local State"),
         appBundles: macAppBundles("Brave Browser.app"),
         binaries: macAppBundles("Brave Browser.app").map((a) =>
@@ -783,6 +787,7 @@ function getBrowserCandidates() {
       {
         id: "edge",
         name: "Microsoft Edge",
+        bundleId: "com.microsoft.edgemac",
         localState: path.join(appSupport, "Microsoft Edge", "Local State"),
         appBundles: macAppBundles("Microsoft Edge.app"),
         binaries: macAppBundles("Microsoft Edge.app").map((a) =>
@@ -792,6 +797,7 @@ function getBrowserCandidates() {
       {
         id: "vivaldi",
         name: "Vivaldi",
+        bundleId: "com.vivaldi.Vivaldi",
         localState: path.join(appSupport, "Vivaldi", "Local State"),
         appBundles: macAppBundles("Vivaldi.app"),
         binaries: macAppBundles("Vivaldi.app").map((a) =>
@@ -801,6 +807,7 @@ function getBrowserCandidates() {
       {
         id: "arc",
         name: "Arc",
+        bundleId: "company.thebrowser.Browser",
         localState: path.join(appSupport, "Arc", "User Data", "Local State"),
         appBundles: macAppBundles("Arc.app"),
         binaries: macAppBundles("Arc.app").map((a) => path.join(a, "Contents", "MacOS", "Arc")),
@@ -808,6 +815,7 @@ function getBrowserCandidates() {
       {
         id: "chromium",
         name: "Chromium",
+        bundleId: "org.chromium.Chromium",
         localState: path.join(appSupport, "Chromium", "Local State"),
         appBundles: macAppBundles("Chromium.app"),
         binaries: macAppBundles("Chromium.app").map((a) =>
@@ -935,13 +943,17 @@ function findInstalledChromiumBrowsers() {
     const binary = Array.isArray(candidate.binaries)
       ? candidate.binaries.find((b) => fs.existsSync(b)) || null
       : null;
+    const bundleId = candidate.bundleId || null;
 
-    if (!appBundle && !binary) continue;
+    // On macOS, LaunchServices (`open -nb <bundleId>`) can launch the browser regardless of
+    // where the .app bundle is stored (e.g. subfolders, ~/Downloads, custom locations).
+    if (!appBundle && !binary && !(process.platform === "darwin" && bundleId)) continue;
 
     seenIds.add(candidate.id);
     installed.push({
       id: candidate.id,
       name: candidate.name,
+      bundleId,
       localState: candidate.localState,
       appBundle,
       binary,
@@ -960,46 +972,83 @@ function findInstalledChromiumBrowsers() {
   return { defaultBrowser, installed };
 }
 
+function readProfilesFromPreferencesFallback(browser) {
+  const userDataDir = path.dirname(browser.localState);
+  const profiles = [];
+  try {
+    const entries = fs.readdirSync(userDataDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name !== "Default" && !entry.name.startsWith("Profile ")) continue;
+      const prefPath = path.join(userDataDir, entry.name, "Preferences");
+      if (!fs.existsSync(prefPath)) continue;
+      try {
+        const pref = JSON.parse(fs.readFileSync(prefPath, "utf8"));
+        const name = String(pref?.profile?.name || entry.name).trim();
+        const email = String(pref?.account_info?.[0]?.email || "").trim();
+        const gaiaName = String(pref?.account_info?.[0]?.full_name || "").trim();
+        profiles.push({
+          directory: entry.name,
+          name: name || entry.name,
+          email,
+          gaiaName,
+          browserId: browser.id,
+          browserName: browser.name,
+          isDefaultBrowser: browser.isDefaultBrowser,
+        });
+      } catch {
+        // ignore unreadable profile Preferences
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return profiles;
+}
+
 function readProfilesFromLocalState(browser) {
+  let profiles = [];
   try {
     const raw = fs.readFileSync(browser.localState, "utf8");
     const parsed = JSON.parse(raw);
     const infoCache = parsed?.profile?.info_cache;
-    if (!infoCache || typeof infoCache !== "object") return [];
+    if (infoCache && typeof infoCache === "object") {
+      for (const [directory, meta] of Object.entries(infoCache)) {
+        if (!directory || directory === "System Profile" || directory === "Guest Profile") {
+          continue;
+        }
+        if (!meta || typeof meta !== "object") continue;
 
-    const profiles = [];
-    for (const [directory, meta] of Object.entries(infoCache)) {
-      if (!directory || directory === "System Profile" || directory === "Guest Profile") {
-        continue;
+        const name = String(meta.name || meta.shortcut_name || directory).trim();
+        const email = String(meta.user_name || "").trim();
+        const gaiaName = String(meta.gaia_name || "").trim();
+
+        profiles.push({
+          directory,
+          name: name || directory,
+          email,
+          gaiaName,
+          browserId: browser.id,
+          browserName: browser.name,
+          isDefaultBrowser: browser.isDefaultBrowser,
+        });
       }
-      if (!meta || typeof meta !== "object") continue;
-
-      const name = String(meta.name || meta.shortcut_name || directory).trim();
-      const email = String(meta.user_name || "").trim();
-      const gaiaName = String(meta.gaia_name || "").trim();
-
-      profiles.push({
-        directory,
-        name: name || directory,
-        email,
-        gaiaName,
-        browserId: browser.id,
-        browserName: browser.name,
-        isDefaultBrowser: browser.isDefaultBrowser,
-      });
     }
-
-    profiles.sort((a, b) => {
-      if (a.directory === "Default") return -1;
-      if (b.directory === "Default") return 1;
-      return a.name.localeCompare(b.name);
-    });
-
-    return profiles;
   } catch (err) {
     console.warn(`Could not read profiles for ${browser.name}:`, err?.message || err);
-    return [];
   }
+
+  if (profiles.length === 0) {
+    profiles = readProfilesFromPreferencesFallback(browser);
+  }
+
+  profiles.sort((a, b) => {
+    if (a.directory === "Default") return -1;
+    if (b.directory === "Default") return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return profiles;
 }
 
 function getBrowserEnvironment() {
@@ -1116,17 +1165,30 @@ async function openUrlInChromeProfile(rawUrl, options = {}) {
 
   const { browser, profile } = target;
 
-  // On macOS, launch via LaunchServices (`open -na <App.app> --args ...`) so macOS
-  // properly forwards --profile-directory to a running browser AND brings it to foreground.
-  if (process.platform === "darwin" && browser.appBundle) {
-    const res = await spawnDetached("/usr/bin/open", [
-      "-na",
-      browser.appBundle,
-      "--args",
-      `--profile-directory=${profile.directory}`,
-      rawUrl,
-    ]);
-    if (res && res.ok) return true;
+  // On macOS, launch via LaunchServices (`open -na <App.app>` or `open -nb <bundleId>`)
+  // so macOS finds the browser anywhere on disk, forwards --profile-directory to a running
+  // browser, AND brings the target profile window to foreground.
+  if (process.platform === "darwin") {
+    if (browser.appBundle) {
+      const res = await spawnDetached("/usr/bin/open", [
+        "-na",
+        browser.appBundle,
+        "--args",
+        `--profile-directory=${profile.directory}`,
+        rawUrl,
+      ]);
+      if (res && res.ok) return true;
+    }
+    if (browser.bundleId) {
+      const res = await spawnDetached("/usr/bin/open", [
+        "-nb",
+        browser.bundleId,
+        "--args",
+        `--profile-directory=${profile.directory}`,
+        rawUrl,
+      ]);
+      if (res && res.ok) return true;
+    }
   }
 
   if (!browser.binary) return false;
