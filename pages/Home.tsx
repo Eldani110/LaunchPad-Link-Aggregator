@@ -231,6 +231,11 @@ export const Home = () => {
         setIsNewFolderModalOpen(true);
         return;
       }
+      if (!isEditable && primaryMod && !e.altKey && e.shiftKey && lowerKey === "l") {
+        e.preventDefault();
+        updateLayoutMode(layoutMode === "list" ? "grid" : "list");
+        return;
+      }
       if (e.key === "Escape" && activeFolderId) {
         const currentCat = categories.find((c) => c.id === activeFolderId);
         setActiveFolderId(currentCat?.parentId || null);
@@ -239,7 +244,7 @@ export const Home = () => {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeFolderId, categories, isLauncherMode, hasAnyModalOpen, desktopMode]);
+  }, [activeFolderId, categories, isLauncherMode, hasAnyModalOpen, desktopMode, layoutMode, updateLayoutMode]);
 
   // DnD Sensors
   const sensors = useSensors(
@@ -572,14 +577,14 @@ export const Home = () => {
             <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-40 flex items-center gap-3">
                 <div className="flex bg-black/20 backdrop-blur-xl border border-white/10 rounded-full p-1 shadow-lg">
                     <button
-                    onClick={() => { updateLayoutMode('grid'); setActiveFolderId(null); }}
+                    onClick={() => updateLayoutMode('grid')}
                     className={`p-2 rounded-full transition-all duration-200 ${layoutMode === 'grid' ? 'bg-white/20 text-white shadow-inner' : 'text-white/50 hover:text-white/80 hover:bg-white/10'}`}
                     title="Vista Cuadrícula"
                     >
                     <LayoutGrid size={18} />
                     </button>
                     <button
-                    onClick={() => { updateLayoutMode('list'); setActiveFolderId(null); }}
+                    onClick={() => updateLayoutMode('list')}
                     className={`p-2 rounded-full transition-all duration-200 ${layoutMode === 'list' ? 'bg-white/20 text-white shadow-inner' : 'text-white/50 hover:text-white/80 hover:bg-white/10'}`}
                     title="Vista Lista"
                     >

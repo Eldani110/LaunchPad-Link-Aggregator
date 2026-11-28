@@ -3,10 +3,15 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  Folder,
   FolderPlus,
+  LayoutGrid,
+  List as ListIcon,
   Loader2,
   Maximize2,
+  Monitor,
   MoreHorizontal,
+  Pencil,
   Plus,
   Power,
   Search,
@@ -64,6 +69,8 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     links,
     categories,
     backgroundImage,
+    layoutMode,
+    updateLayoutMode,
     accounts,
     activeSlotId,
     isSwitchingAccount,
@@ -74,10 +81,12 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
+  const [selectedListIndex, setSelectedListIndex] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const profileStripRef = useRef<HTMLDivElement>(null);
   const profileButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const listRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const wheelAccumRef = useRef(0);
   const lastWheelSwitchRef = useRef(0);
 
@@ -271,6 +280,35 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     );
   }, [platformVisibleLinks, normalizedQuery, activeFolderId]);
 
+  const categoryNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, c.title);
+    }
+    return map;
+  }, [categories]);
+
+  const totalListItems = displayedCategories.length + displayedLinks.length;
+
+  useEffect(() => {
+    setSelectedListIndex(0);
+  }, [normalizedQuery, activeFolderId, activeSlotId, layoutMode]);
+
+  useEffect(() => {
+    if (layoutMode !== "list" || totalListItems === 0) return;
+    if (selectedListIndex >= totalListItems) {
+      setSelectedListIndex(Math.max(0, totalListItems - 1));
+    }
+  }, [layoutMode, totalListItems, selectedListIndex]);
+
+  useEffect(() => {
+    if (layoutMode !== "list") return;
+    const row = listRowRefs.current.get(selectedListIndex);
+    if (row) {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  }, [layoutMode, selectedListIndex]);
+
   // Keyboard navigation adapted natively for macOS (⌘/⌃) and Windows/Linux (Ctrl/Alt)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -365,6 +403,43 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
         return;
       }
 
+      // Toggle Grid / List view: ⌘⇧L (macOS) or Ctrl+Shift+L (Win/Linux)
+      if (primaryMod && !e.altKey && e.shiftKey && lowerKey === "l") {
+        e.preventDefault();
+        updateLayoutMode(layoutMode === "list" ? "grid" : "list");
+        return;
+      }
+
+      // Keyboard Up/Down navigation in List View
+      if (layoutMode === "list" && totalListItems > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setSelectedListIndex((prev) => (prev + 1) % totalListItems);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setSelectedListIndex((prev) => (prev - 1 + totalListItems) % totalListItems);
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (selectedListIndex < displayedCategories.length) {
+            const cat = displayedCategories[selectedListIndex];
+            if (cat) {
+              setQuery("");
+              setActiveFolderId(cat.id);
+            }
+          } else {
+            const link = displayedLinks[selectedListIndex - displayedCategories.length];
+            if (link) {
+              onLinkClick(link);
+            }
+          }
+          return;
+        }
+      }
+
       if (e.key === "Escape") {
         e.preventDefault();
         if (menuOpen) {
@@ -409,6 +484,10 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     categories,
     displayedLinks,
     displayedCategories,
+    layoutMode,
+    updateLayoutMode,
+    totalListItems,
+    selectedListIndex,
     onLinkClick,
     onAddLinkClick,
     onAddFolderClick,
@@ -500,6 +579,34 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
             </button>
           )}
 
+          {/* Grid / List View Segmented Pill */}
+          <div className="electron-no-drag flex items-center bg-white/[0.10] border border-white/[0.14] rounded-full p-0.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] shrink-0">
+            <button
+              type="button"
+              onClick={() => updateLayoutMode("grid")}
+              className={`p-1.5 rounded-full transition-all ${
+                layoutMode !== "list"
+                  ? "bg-white/25 text-white shadow-sm"
+                  : "text-white/55 hover:text-white/90 hover:bg-white/10"
+              }`}
+              title={`Vista Cuadrícula (${isMac ? "⌘⇧L" : "Ctrl+Shift+L"})`}
+            >
+              <LayoutGrid size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => updateLayoutMode("list")}
+              className={`p-1.5 rounded-full transition-all ${
+                layoutMode === "list"
+                  ? "bg-white/25 text-white shadow-sm"
+                  : "text-white/55 hover:text-white/90 hover:bg-white/10"
+              }`}
+              title={`Vista Lista (${isMac ? "⌘⇧L" : "Ctrl+Shift+L"})`}
+            >
+              <ListIcon size={14} />
+            </button>
+          </div>
+
           {/* Subtle Three-dot (...) Menu Button (just like top-right of macOS Apps!) */}
           <div ref={menuRef} className="electron-no-drag relative">
             <button
@@ -552,6 +659,26 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
                   Agregar otra cuenta
                 </button>
                 <div className="my-1 border-t border-white/10" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    updateLayoutMode(layoutMode === "list" ? "grid" : "list");
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-white/90 hover:bg-white/15 transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    {layoutMode === "list" ? (
+                      <LayoutGrid size={14} className="text-white/70" />
+                    ) : (
+                      <ListIcon size={14} className="text-white/70" />
+                    )}
+                    {layoutMode === "list" ? "Cambiar a Vista Cuadrícula" : "Cambiar a Vista Lista"}
+                  </span>
+                  <span className="text-[10px] font-mono text-white/45">
+                    {isMac ? "⌘⇧L" : "Ctrl+⇧L"}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={handleSwitchToNormalWindow}
@@ -758,8 +885,8 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
           </div>
         )}
 
-        {/* Main Icon Grid (macOS Apps proportions — medium squircle icons) */}
-        <div className="flex-1 overflow-y-auto px-6 py-4">
+        {/* Main Content Area: Grid View or Liquid Glass List View */}
+        <div className="flex-1 overflow-y-auto px-6 py-3.5">
           {displayedCategories.length === 0 && displayedLinks.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-white/55 gap-3 py-10">
               <p className="text-sm drop-shadow-sm">
@@ -777,6 +904,174 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
                   Agregar enlace o programa
                 </button>
               )}
+            </div>
+          ) : layoutMode === "list" ? (
+            <div className="flex flex-col gap-1 pb-2">
+              {displayedCategories.map((cat, idx) => {
+                const catLinksCount = categoryStats.linkCounts.get(cat.id) || 0;
+                const subFoldersCount = categoryStats.subFolderCounts.get(cat.id) || 0;
+                const previewIcons = categoryStats.previewMap.get(cat.id) || [];
+                const totalCount = catLinksCount + subFoldersCount;
+                const isSelected = selectedListIndex === idx;
+
+                return (
+                  <div
+                    key={cat.id}
+                    ref={(el) => {
+                      if (el) listRowRefs.current.set(idx, el);
+                      else listRowRefs.current.delete(idx);
+                    }}
+                    onMouseEnter={() => setSelectedListIndex(idx)}
+                    onClick={() => {
+                      setQuery("");
+                      setActiveFolderId(cat.id);
+                    }}
+                    className={`group flex items-center gap-3 px-3 py-2 rounded-xl cursor-pointer transition-colors ${
+                      isSelected
+                        ? "bg-white/[0.16] ring-1 ring-white/25 shadow-sm"
+                        : "hover:bg-white/[0.10]"
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-white/[0.14] border border-white/20 flex items-center justify-center shrink-0 overflow-hidden p-1">
+                      {previewIcons.length > 0 ? (
+                        <div className="w-full h-full grid grid-cols-2 gap-0.5">
+                          {previewIcons.slice(0, 4).map((iconUrl, i) => (
+                            <img
+                              key={i}
+                              src={iconUrl}
+                              alt=""
+                              className="w-full h-full rounded-[3px] object-cover"
+                              onError={(e) => {
+                                e.currentTarget.style.display = "none";
+                              }}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <Folder size={17} className="text-blue-300/90" />
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium text-white truncate">
+                        {cat.title}
+                      </div>
+                      <div className="text-[11px] text-white/50 truncate">
+                        Carpeta{totalCount > 0 ? ` · ${totalCount} ${totalCount === 1 ? "elemento" : "elementos"}` : ""}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditCategory(cat);
+                        }}
+                        className="p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/15 opacity-0 group-hover:opacity-100 transition-opacity"
+                        title="Editar carpeta"
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <ChevronRight size={16} className="text-white/40 group-hover:text-white/80" />
+                    </div>
+                  </div>
+                );
+              })}
+
+              {displayedLinks.map((link, idx) => {
+                const rowIdx = displayedCategories.length + idx;
+                const isSelected = selectedListIndex === rowIdx;
+                const isLocalApp = link.itemType === "app";
+                const iconUrl =
+                  link.customIconUrl ||
+                  (isLocalApp
+                    ? getLocalAppFallbackIcon(link.title)
+                    : getFaviconUrl(link.url, 64));
+                const folderName =
+                  !activeFolderId && link.categoryId
+                    ? categoryNameMap.get(link.categoryId)
+                    : null;
+
+                return (
+                  <div
+                    key={link.id}
+                    ref={(el) => {
+                      if (el) listRowRefs.current.set(rowIdx, el);
+                      else listRowRefs.current.delete(rowIdx);
+                    }}
+                    onMouseEnter={() => setSelectedListIndex(rowIdx)}
+                    onClick={() => onLinkClick(link)}
+                    className={`group flex items-center gap-3 px-3 py-2 rounded-xl cursor-pointer transition-colors ${
+                      isSelected
+                        ? "bg-white/[0.16] ring-1 ring-white/25 shadow-sm"
+                        : "hover:bg-white/[0.10]"
+                    }`}
+                  >
+                    <div
+                      className={`relative w-9 h-9 rounded-xl overflow-hidden flex items-center justify-center shrink-0 shadow-sm ${
+                        isLocalApp
+                          ? "bg-slate-900/90 border border-white/15"
+                          : "bg-white"
+                      }`}
+                    >
+                      <img
+                        src={iconUrl}
+                        alt={link.title}
+                        className={`w-full h-full ${
+                          isLocalApp && link.customIconUrl
+                            ? "object-contain p-1"
+                            : "object-cover"
+                        }`}
+                        onError={(e) => {
+                          e.currentTarget.onerror = null;
+                          e.currentTarget.src = getLocalAppFallbackIcon(link.title);
+                        }}
+                      />
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm font-medium text-white truncate">
+                          {link.title}
+                        </span>
+                        {isLocalApp && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-blue-500/20 border border-blue-400/25 text-[10px] font-medium text-blue-200 shrink-0">
+                            <Monitor size={9} /> PC
+                          </span>
+                        )}
+                        {folderName && (
+                          <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md bg-white/[0.10] text-[10px] text-white/65 truncate max-w-[130px] shrink-0">
+                            {folderName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-white/45 truncate">
+                        {link.url}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditLink(link);
+                        }}
+                        className="p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/15 opacity-0 group-hover:opacity-100 transition-opacity"
+                        title="Editar"
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      {isSelected && (
+                        <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-mono text-white/75">
+                          ↩
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-7 gap-x-2 gap-y-4 justify-items-center items-start">
