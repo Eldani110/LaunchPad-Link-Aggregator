@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
 import { AccountTab } from "../types";
 import { useLaunchpad } from "../context/LaunchpadContext";
@@ -36,6 +36,63 @@ export const AccountTabsBar: React.FC<AccountTabsBarProps> = React.memo(
 
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [tabToClose, setTabToClose] = useState<AccountTab | null>(null);
+    const stripRef = useRef<HTMLDivElement>(null);
+    const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+    const wheelAccumRef = useRef(0);
+    const lastWheelSwitchRef = useRef(0);
+
+    // Auto-scroll active tab into view
+    useEffect(() => {
+      if (!activeSlotId) return;
+      const el = tabRefs.current.get(activeSlotId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      }
+    }, [activeSlotId, accounts.length]);
+
+    // Mouse wheel over the accounts bar switches spaces rapidly
+    useEffect(() => {
+      const strip = stripRef.current;
+      if (!strip || accounts.length <= 1) return;
+
+      const handleWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const now = Date.now();
+        const rawDelta =
+          Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        if (rawDelta === 0) return;
+
+        if (
+          Math.sign(rawDelta) !== Math.sign(wheelAccumRef.current) ||
+          now - lastWheelSwitchRef.current > 260
+        ) {
+          wheelAccumRef.current = 0;
+        }
+
+        if (now - lastWheelSwitchRef.current < 110) return;
+
+        wheelAccumRef.current += rawDelta;
+        if (Math.abs(wheelAccumRef.current) < 30) return;
+
+        const direction = wheelAccumRef.current > 0 ? 1 : -1;
+        wheelAccumRef.current = 0;
+        lastWheelSwitchRef.current = now;
+
+        const currentIdx = accounts.findIndex((a) => a.slotId === activeSlotId);
+        if (currentIdx === -1) return;
+        const nextIdx = (currentIdx + direction + accounts.length) % accounts.length;
+        const target = accounts[nextIdx];
+        if (target && target.slotId !== activeSlotId) {
+          switchAccount(target.slotId);
+          onAccountSwitch?.();
+        }
+      };
+
+      strip.addEventListener("wheel", handleWheel, { passive: false });
+      return () => strip.removeEventListener("wheel", handleWheel);
+    }, [accounts, activeSlotId, onAccountSwitch, switchAccount]);
 
     // Keyboard shortcut: Alt+1..9 to switch between account tabs instantaneously
     useEffect(() => {
@@ -75,7 +132,11 @@ export const AccountTabsBar: React.FC<AccountTabsBarProps> = React.memo(
       <>
         <header className="relative z-50 h-11 w-full bg-black/60 backdrop-blur-2xl border-b border-white/10 px-2 pt-1.5 flex items-end gap-1 select-none shrink-0">
           {/* Tabs Strip */}
-          <div className="flex items-end gap-1 overflow-x-auto flex-1 h-full pr-1">
+          <div
+            ref={stripRef}
+            className="flex items-end gap-1 overflow-x-auto flex-1 h-full pr-1"
+            title="Usa la rueda del mouse aquí para cambiar rápido de espacio"
+          >
             {accounts.map((tab, idx) => {
               const isActive = tab.slotId === activeSlotId;
               const label = getTabLabel(tab);
@@ -87,6 +148,13 @@ export const AccountTabsBar: React.FC<AccountTabsBarProps> = React.memo(
               return (
                 <div
                   key={tab.slotId}
+                  ref={(el) => {
+                    if (el) {
+                      tabRefs.current.set(tab.slotId, el);
+                    } else {
+                      tabRefs.current.delete(tab.slotId);
+                    }
+                  }}
                   role="tab"
                   aria-selected={isActive}
                   title={`${tab.email} (Alt+${idx + 1})`}

@@ -65,17 +65,20 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     backgroundImage,
     accounts,
     activeSlotId,
+    isSwitchingAccount,
     switchAccount,
     isSyncing,
   } = useLaunchpad();
 
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const accountMenuRef = useRef<HTMLDivElement>(null);
+  const profileStripRef = useRef<HTMLDivElement>(null);
+  const profileButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const wheelAccumRef = useRef(0);
+  const lastWheelSwitchRef = useRef(0);
 
   const platform = getDesktopPlatform();
   const isMac = platform === "darwin";
@@ -111,31 +114,78 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     const unsub = winBridge.onShown(() => {
       setQuery("");
       setMenuOpen(false);
-      setAccountMenuOpen(false);
       focusInput();
     });
     return unsub;
   }, []);
 
-  // Close dropdown menus when clicking outside
+  // Close dropdown menu when clicking outside
   useEffect(() => {
-    if (!menuOpen && !accountMenuOpen) return;
+    if (!menuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (menuOpen && menuRef.current && !menuRef.current.contains(target)) {
+      if (menuRef.current && !menuRef.current.contains(target)) {
         setMenuOpen(false);
-      }
-      if (
-        accountMenuOpen &&
-        accountMenuRef.current &&
-        !accountMenuRef.current.contains(target)
-      ) {
-        setAccountMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", handleOutside);
     return () => window.removeEventListener("mousedown", handleOutside);
-  }, [menuOpen, accountMenuOpen]);
+  }, [menuOpen]);
+
+  // Auto-center active profile bubble when switching spaces
+  useEffect(() => {
+    if (!activeSlotId) return;
+    const btn = profileButtonRefs.current.get(activeSlotId);
+    if (btn) {
+      btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    }
+  }, [activeSlotId, accounts.length]);
+
+  // Mouse wheel over the profile bubbles row switches spaces rapidly
+  useEffect(() => {
+    const strip = profileStripRef.current;
+    if (!strip || accounts.length <= 1) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const now = Date.now();
+      const rawDelta =
+        Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (rawDelta === 0) return;
+
+      if (
+        Math.sign(rawDelta) !== Math.sign(wheelAccumRef.current) ||
+        now - lastWheelSwitchRef.current > 260
+      ) {
+        wheelAccumRef.current = 0;
+      }
+
+      if (now - lastWheelSwitchRef.current < 110) {
+        return;
+      }
+
+      wheelAccumRef.current += rawDelta;
+      if (Math.abs(wheelAccumRef.current) < 30) return;
+
+      const direction = wheelAccumRef.current > 0 ? 1 : -1;
+      wheelAccumRef.current = 0;
+      lastWheelSwitchRef.current = now;
+
+      const currentIdx = accounts.findIndex((a) => a.slotId === activeSlotId);
+      if (currentIdx === -1) return;
+      const nextIdx = (currentIdx + direction + accounts.length) % accounts.length;
+      const target = accounts[nextIdx];
+      if (target && target.slotId !== activeSlotId) {
+        void switchAccount(target.slotId);
+        setActiveFolderId(null);
+      }
+    };
+
+    strip.addEventListener("wheel", handleWheel, { passive: false });
+    return () => strip.removeEventListener("wheel", handleWheel);
+  }, [accounts, activeSlotId, switchAccount, setActiveFolderId]);
 
   const platformVisibleLinks = useMemo(
     () => links.filter((l) => isLinkVisibleOnCurrentPlatform(l)),
@@ -221,16 +271,28 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     );
   }, [platformVisibleLinks, normalizedQuery, activeFolderId]);
 
-  // Keyboard navigation: Esc clears search -> goes up folder -> hides launcher; Enter launches #1 match
+  // Keyboard navigation: Esc clears search -> goes up folder -> hides launcher; Enter launches #1 match; Alt+1..9 switches spaces
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (hasModalOpen || isAddAccountOpen) return;
 
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const digit = Number(e.key);
+        if (digit >= 1 && digit <= 9 && digit <= accounts.length) {
+          e.preventDefault();
+          const target = accounts[digit - 1];
+          if (target && target.slotId !== activeSlotId) {
+            void switchAccount(target.slotId);
+            setActiveFolderId(null);
+          }
+          return;
+        }
+      }
+
       if (e.key === "Escape") {
         e.preventDefault();
-        if (menuOpen || accountMenuOpen) {
+        if (menuOpen) {
           setMenuOpen(false);
-          setAccountMenuOpen(false);
           return;
         }
         if (query.trim()) {
@@ -261,7 +323,9 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     hasModalOpen,
     isAddAccountOpen,
     menuOpen,
-    accountMenuOpen,
+    accounts,
+    activeSlotId,
+    switchAccount,
     query,
     normalizedQuery,
     activeFolderId,
@@ -272,7 +336,6 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     setActiveFolderId,
   ]);
 
-  const activeAccount = accounts.find((a) => a.slotId === activeSlotId);
   const hasDesktopUpdate =
     desktopUpdateState?.status === "available" ||
     desktopUpdateState?.status === "downloaded";
@@ -357,92 +420,12 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
             </button>
           )}
 
-          {/* Account Switcher Pill */}
-          {accounts.length > 1 && (
-            <div ref={accountMenuRef} className="electron-no-drag relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setAccountMenuOpen((prev) => !prev);
-                  setMenuOpen(false);
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.12] hover:bg-white/20 border border-white/15 text-xs text-white/90 transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]"
-                title={activeAccount?.email || "Cambiar cuenta"}
-              >
-                {activeAccount?.logoImage ? (
-                  <img
-                    src={activeAccount.logoImage}
-                    alt=""
-                    className="w-4 h-4 rounded-full object-cover"
-                  />
-                ) : (
-                  <span className="w-4 h-4 rounded-full bg-blue-500/60 text-[10px] font-semibold flex items-center justify-center text-white">
-                    {(activeAccount?.appTitle || activeAccount?.email || "L")
-                      .charAt(0)
-                      .toUpperCase()}
-                  </span>
-                )}
-                <span className="max-w-[96px] truncate hidden sm:inline">
-                  {activeAccount?.appTitle || activeAccount?.email?.split("@")[0]}
-                </span>
-              </button>
-
-              {accountMenuOpen && (
-                <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-neutral-900/90 backdrop-blur-2xl border border-white/20 shadow-2xl p-1.5 z-50">
-                  <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-white/45 font-semibold">
-                    Cuentas conectadas
-                  </div>
-                  {accounts.map((acc) => {
-                    const isActive = acc.slotId === activeSlotId;
-                    return (
-                      <button
-                        key={acc.slotId}
-                        type="button"
-                        onClick={() => {
-                          setAccountMenuOpen(false);
-                          if (!isActive) {
-                            void switchAccount(acc.slotId);
-                            setActiveFolderId(null);
-                          }
-                        }}
-                        className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left text-xs transition-colors ${
-                          isActive
-                            ? "bg-white/20 text-white font-medium"
-                            : "text-white/75 hover:bg-white/10 hover:text-white"
-                        }`}
-                      >
-                        <span className="w-2 h-2 rounded-full shrink-0 bg-emerald-400" />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate">{acc.appTitle || "LaunchPad"}</p>
-                          <p className="text-[10px] text-white/45 truncate">{acc.email}</p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                  <div className="my-1 border-t border-white/10" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      setIsAddAccountOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs text-blue-300 hover:bg-blue-500/20 transition-colors"
-                  >
-                    <UserPlus size={13} />
-                    Agregar otra cuenta
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* Subtle Three-dot (...) Menu Button (just like top-right of macOS Apps!) */}
           <div ref={menuRef} className="electron-no-drag relative">
             <button
               type="button"
               onClick={() => {
                 setMenuOpen((prev) => !prev);
-                setAccountMenuOpen(false);
               }}
               className="relative p-1.5 rounded-full hover:bg-white/15 text-white/75 hover:text-white transition-colors"
               title="Más opciones"
@@ -543,9 +526,82 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
           </div>
         </div>
 
+        {/* Quick-Access Profile / Space Bubbles Bar (hover + mouse wheel switches spaces rapidly) */}
+        {accounts.length > 1 && (
+          <div
+            ref={profileStripRef}
+            className="electron-no-drag px-6 pt-1 pb-1.5 flex items-center gap-2 overflow-x-auto shrink-0"
+            title="Usa la rueda del mouse aquí para cambiar rápido de espacio"
+          >
+            {accounts.map((acc, idx) => {
+              const isActive = acc.slotId === activeSlotId;
+              const label =
+                acc.appTitle && acc.appTitle.trim() && acc.appTitle !== "LaunchPad"
+                  ? acc.appTitle
+                  : acc.email.split("@")[0] || "Espacio";
+              const initial = label.charAt(0).toUpperCase();
+
+              return (
+                <button
+                  key={acc.slotId}
+                  ref={(el) => {
+                    if (el) {
+                      profileButtonRefs.current.set(acc.slotId, el);
+                    } else {
+                      profileButtonRefs.current.delete(acc.slotId);
+                    }
+                  }}
+                  type="button"
+                  onClick={() => {
+                    if (!isActive) {
+                      void switchAccount(acc.slotId);
+                      setActiveFolderId(null);
+                    }
+                  }}
+                  title={`${label} — ${acc.email} (Alt+${idx + 1} · Scroll para cambiar)`}
+                  className={`flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-xs font-medium transition-all shrink-0 cursor-pointer ${
+                    isActive
+                      ? "bg-white/25 text-white ring-1 ring-white/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_2px_10px_rgba(0,0,0,0.22)]"
+                      : "bg-white/[0.08] text-white/70 hover:bg-white/[0.16] hover:text-white border border-white/[0.08]"
+                  }`}
+                >
+                  {acc.logoImage ? (
+                    <img
+                      src={acc.logoImage}
+                      alt=""
+                      className="w-4 h-4 rounded-full object-cover shrink-0 border border-white/20"
+                    />
+                  ) : (
+                    <span
+                      className={`w-4 h-4 rounded-full text-[10px] font-semibold flex items-center justify-center shrink-0 ${
+                        isActive ? "bg-blue-500/80 text-white" : "bg-white/15 text-white/85"
+                      }`}
+                    >
+                      {initial}
+                    </span>
+                  )}
+                  <span className="max-w-[140px] truncate">{label}</span>
+                  {isActive && isSwitchingAccount && (
+                    <Loader2 size={10} className="animate-spin text-blue-200 shrink-0" />
+                  )}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setIsAddAccountOpen(true)}
+              className="p-1.5 rounded-full bg-white/[0.08] hover:bg-white/20 text-white/60 hover:text-white transition-colors shrink-0"
+              title="Agregar otro espacio / cuenta"
+            >
+              <UserPlus size={13} />
+            </button>
+          </div>
+        )}
+
         {/* Horizontal Category Pills Bar (seamless floating glass capsules like macOS Apps!) */}
         {!normalizedQuery && (
-          <div className="px-6 py-2 flex items-center gap-2 overflow-x-auto shrink-0">
+          <div className="px-6 py-1.5 flex items-center gap-2 overflow-x-auto shrink-0">
             <button
               type="button"
               onClick={() => setActiveFolderId(null)}
