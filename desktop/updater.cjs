@@ -1,7 +1,8 @@
 const { app, ipcMain, net, safeStorage, shell } = require("electron");
 const { autoUpdater } = require("electron-updater");
-const { execFile } = require("child_process");
+const { execFile, execFileSync, spawn, spawnSync } = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const GITHUB_OWNER = "Eldani110";
@@ -226,11 +227,217 @@ function initUpdater({
     return state;
   }
 
+  function isMacSignedWithDeveloperId() {
+    if (process.platform !== "darwin") return false;
+    const bundlePath = resolveMacAppBundlePath();
+    if (!bundlePath) return false;
+    try {
+      const res = spawnSync("codesign", ["-dvv", bundlePath], {
+        encoding: "utf8",
+        timeout: 3000,
+      });
+      const combined = `${res.stdout || ""}\n${res.stderr || ""}`;
+      return /Authority=Developer ID Application/i.test(combined);
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveMacAppBundlePath() {
+    if (process.platform !== "darwin") return null;
+    let cur = process.execPath.replace(/ \(deleted\)$/, "");
+    for (let i = 0; i < 6; i++) {
+      if (cur.endsWith(".app") && fs.existsSync(cur)) {
+        return cur;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    return null;
+  }
+
+  function resolvePendingMacZipPath() {
+    if (downloadedFilePath && downloadedFilePath.endsWith(".zip") && fs.existsSync(downloadedFilePath)) {
+      return downloadedFilePath;
+    }
+    try {
+      const cacheRoot = path.join(
+        app.getPath("home"),
+        "Library",
+        "Caches",
+        "launchpad-link-aggregator-updater"
+      );
+      const pendingDir = path.join(cacheRoot, "pending");
+      const infoPath = path.join(pendingDir, "update-info.json");
+      if (fs.existsSync(infoPath)) {
+        const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
+        if (info?.fileName) {
+          const candidate = path.join(pendingDir, path.basename(info.fileName));
+          if (fs.existsSync(candidate)) return candidate;
+        }
+      }
+      if (fs.existsSync(pendingDir)) {
+        const zipEntry = fs.readdirSync(pendingDir).find((f) => f.toLowerCase().endsWith(".zip"));
+        if (zipEntry) return path.join(pendingDir, zipEntry);
+      }
+      const fallbackZip = path.join(cacheRoot, "update.zip");
+      if (fs.existsSync(fallbackZip)) return fallbackZip;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  function runMacUnsignedZipInstall(zipPath) {
+    return new Promise((resolve) => {
+      const appBundlePath = resolveMacAppBundlePath();
+      if (!appBundlePath) {
+        resolve({
+          ok: false,
+          error: "No se pudo localizar el paquete LaunchPad.app en macOS.",
+        });
+        return;
+      }
+
+      const appParentDir = path.dirname(appBundlePath);
+      try {
+        fs.accessSync(appParentDir, fs.constants.W_OK);
+        fs.accessSync(appBundlePath, fs.constants.W_OK);
+      } catch {
+        resolve({
+          ok: false,
+          error:
+            "Sin permisos de escritura en esta ubicación. Mueve LaunchPad a la carpeta Aplicaciones (/Applications) para instalar actualizaciones automáticas.",
+        });
+        return;
+      }
+
+      const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), "launchpad-mac-update-"));
+
+      execFile(
+        "/usr/bin/ditto",
+        ["-xk", zipPath, extractDir],
+        { timeout: 180000, encoding: "utf8" },
+        (err, _stdout, stderr) => {
+          if (err) {
+            try {
+              fs.rmSync(extractDir, { recursive: true, force: true });
+            } catch {
+              // ignore
+            }
+            resolve({
+              ok: false,
+              error: (stderr || err.message || "Error al descomprimir la actualización (.zip).").trim(),
+            });
+            return;
+          }
+
+          let extractedApp = null;
+          try {
+            const entries = fs.readdirSync(extractDir);
+            const appEntry =
+              entries.find((e) => e === path.basename(appBundlePath)) ||
+              entries.find((e) => e.endsWith(".app"));
+            if (appEntry) {
+              extractedApp = path.join(extractDir, appEntry);
+            }
+          } catch {
+            // ignore
+          }
+
+          if (!extractedApp || !fs.existsSync(extractedApp)) {
+            try {
+              fs.rmSync(extractDir, { recursive: true, force: true });
+            } catch {
+              // ignore
+            }
+            resolve({
+              ok: false,
+              error: "El archivo descargado no contiene un paquete .app válido.",
+            });
+            return;
+          }
+
+          // Strip macOS quarantine attribute from the extracted app before swapping
+          try {
+            execFileSync("/usr/bin/xattr", ["-cr", extractedApp], {
+              stdio: "ignore",
+              timeout: 10000,
+            });
+          } catch {
+            // ignore
+          }
+
+          const pendingDir = path.dirname(zipPath);
+          const swapScript = `
+OLD_PID="$1"
+APP_PATH="$2"
+NEW_APP="$3"
+EXTRACT_DIR="$4"
+PENDING_DIR="$5"
+
+# Wait for old LaunchPad process to exit cleanly (max ~20s)
+i=0
+while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 80 ]; do
+  sleep 0.25
+  i=$((i + 1))
+done
+
+BACKUP="\${APP_PATH}.backup.$$"
+rm -rf "$BACKUP" 2>/dev/null || true
+
+if mv "$APP_PATH" "$BACKUP"; then
+  if mv "$NEW_APP" "$APP_PATH"; then
+    rm -rf "$BACKUP" 2>/dev/null || true
+    /usr/bin/xattr -cr "$APP_PATH" 2>/dev/null || true
+    rm -rf "$EXTRACT_DIR" "$PENDING_DIR" 2>/dev/null || true
+    /usr/bin/open -n "$APP_PATH"
+    exit 0
+  else
+    mv "$BACKUP" "$APP_PATH" 2>/dev/null || true
+  fi
+fi
+
+rm -rf "$EXTRACT_DIR" 2>/dev/null || true
+/usr/bin/open -n "$APP_PATH"
+exit 1
+`;
+
+          try {
+            const child = spawn(
+              "/bin/sh",
+              ["-c", swapScript, "_", String(process.pid), appBundlePath, extractedApp, extractDir, pendingDir],
+              {
+                detached: true,
+                stdio: "ignore",
+              }
+            );
+            child.unref();
+            resolve({ ok: true });
+          } catch (spawnErr) {
+            try {
+              fs.rmSync(extractDir, { recursive: true, force: true });
+            } catch {
+              // ignore
+            }
+            resolve({
+              ok: false,
+              error: spawnErr?.message || "No se pudo lanzar el instalador de actualización en macOS.",
+            });
+          }
+        }
+      );
+    });
+  }
+
   function configureAutoUpdaterFeed() {
     // Download updates automatically in the background whenever native auto-install is supported
     autoUpdater.autoDownload = nativeCapable;
-    // On Linux .deb we handle privileged pkexec installation explicitly to avoid blocking/failing on quit
-    autoUpdater.autoInstallOnAppQuit = packageType !== "deb";
+    // On Linux .deb we handle privileged pkexec installation explicitly;
+    // on unsigned macOS builds Squirrel.Mac silently fails on quit, so we install via ditto + swap.
+    const useCustomMacInstaller = packageType === "mac" && !isMacSignedWithDeveloperId();
+    autoUpdater.autoInstallOnAppQuit = packageType !== "deb" && !useCustomMacInstaller;
     autoUpdater.allowPrerelease = false;
 
     if (githubToken) {
@@ -654,7 +861,40 @@ function initUpdater({
       return false;
     }
 
-    // Windows NSIS, Linux AppImage, and macOS
+    // Dedicated macOS unsigned/ad-hoc .zip installer (Squirrel.Mac silently refuses unsigned updates)
+    if (process.platform === "darwin" && packageType === "mac" && !isMacSignedWithDeveloperId()) {
+      const zipPath = resolvePendingMacZipPath();
+      if (!zipPath) {
+        isInstalling = false;
+        setState({
+          status: "error",
+          error:
+            "No se encontró el archivo .zip descargado en caché. Busca actualizaciones nuevamente o descárgalo desde GitHub Releases.",
+        });
+        return false;
+      }
+
+      setState({ status: "installing", error: null });
+
+      const res = await runMacUnsignedZipInstall(zipPath);
+      if (res.ok) {
+        autoUpdater.autoInstallOnAppQuit = false;
+        onBeforeInstallUpdate?.();
+        onBeforeRelaunch?.();
+        app.exit(0);
+        return true;
+      }
+
+      isInstalling = false;
+      onInstallCancelled?.();
+      setState({
+        status: "downloaded",
+        error: res.error,
+      });
+      return false;
+    }
+
+    // Windows NSIS, Linux AppImage, and Apple Developer-signed macOS
     setState({ status: "installing", error: null });
     onBeforeInstallUpdate?.();
 
