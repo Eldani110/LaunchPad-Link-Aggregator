@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Category, LinkItem, LinkItemType, TargetOS } from "../types";
+import { Category, ChromeProfileRef, LinkItem, LinkItemType, TargetOS } from "../types";
 import {
   Trash2,
   Sparkles,
@@ -20,6 +20,9 @@ import {
 import { suggestCategory } from "../services/geminiService";
 import { useLaunchpad } from "../context/LaunchpadContext";
 import {
+  ChromeProfileInfo,
+  findMatchingLocalChromeProfile,
+  formatChromeProfileOptionLabel,
   getCurrentDesktopOS,
   getDesktopLauncher,
   getDesktopPlatform,
@@ -28,6 +31,7 @@ import {
   inferTargetOSFromPath,
   InstalledAppInfo,
   isDesktopApp,
+  listChromeProfiles,
 } from "../services/platform";
 import { toast } from "sonner";
 
@@ -42,7 +46,8 @@ interface AddEditFormProps {
     categoryId: string | null,
     itemType: LinkItemType,
     launchArgs?: string,
-    targetOs?: TargetOS
+    targetOs?: TargetOS,
+    chromeProfile?: ChromeProfileRef | null
   ) => void;
   onCancel: () => void;
   onDelete?: () => void;
@@ -58,7 +63,7 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
   onDelete,
   onDuplicate,
 }) => {
-  const { importLink } = useLaunchpad();
+  const { importLink, chromeProfile: spaceChromeProfile, userEmail } = useLaunchpad();
   const desktopMode = isDesktopApp();
   const desktopPlatform = getDesktopPlatform();
   const currentDesktopOs = getCurrentDesktopOS();
@@ -68,9 +73,22 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
   const [title, setTitle] = useState("");
   const [url, setUrl] = useState("");
   const [launchArgs, setLaunchArgs] = useState("");
+  const [linkChromeProfile, setLinkChromeProfile] = useState<ChromeProfileRef | null>(null);
+  const [chromeProfiles, setChromeProfiles] = useState<ChromeProfileInfo[]>([]);
   const [customIconUrl, setCustomIconUrl] = useState("");
   const [categoryId, setCategoryId] = useState<string>("");
   const [isAiLoading, setIsAiLoading] = useState(false);
+
+  useEffect(() => {
+    if (!desktopMode) return;
+    let active = true;
+    listChromeProfiles().then((list) => {
+      if (active) setChromeProfiles(list);
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [desktopMode]);
 
   // Installed PC Apps picker state (Desktop only)
   const [showInstalledPicker, setShowInstalledPicker] = useState(false);
@@ -124,6 +142,7 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
       setTitle(initialData.title);
       setUrl(initialData.url);
       setLaunchArgs(initialData.launchArgs || "");
+      setLinkChromeProfile(initialData.chromeProfile ?? null);
       setCustomIconUrl(initialData.customIconUrl || "");
       setCategoryId(initialData.categoryId || "");
     } else {
@@ -132,6 +151,7 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
       setTitle("");
       setUrl("");
       setLaunchArgs("");
+      setLinkChromeProfile(null);
       setCustomIconUrl("");
       setCategoryId(currentFolderId || "");
     }
@@ -246,6 +266,43 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
     return options;
   }, [categories]);
 
+  const inheritedSpaceMatch = useMemo(
+    () => findMatchingLocalChromeProfile(chromeProfiles, spaceChromeProfile, userEmail),
+    [chromeProfiles, spaceChromeProfile, userEmail]
+  );
+
+  const linkChromeSelectValue = useMemo(() => {
+    if (!linkChromeProfile) return "inherit";
+    if (linkChromeProfile.mode === "system") return "system";
+    if (linkChromeProfile.mode === "auto") return "inherit";
+    const matched = findMatchingLocalChromeProfile(chromeProfiles, linkChromeProfile, userEmail);
+    if (matched) return `dir:${matched.directory}`;
+    return "saved-remote";
+  }, [linkChromeProfile, chromeProfiles, userEmail]);
+
+  const handleLinkChromeProfileChange = (val: string) => {
+    if (val === "inherit") {
+      setLinkChromeProfile(null);
+      return;
+    }
+    if (val === "system") {
+      setLinkChromeProfile({ mode: "system" });
+      return;
+    }
+    if (val.startsWith("dir:")) {
+      const dir = val.slice(4);
+      const found = chromeProfiles.find((p) => p.directory === dir);
+      if (found) {
+        setLinkChromeProfile({
+          mode: "profile",
+          directory: found.directory,
+          name: found.name,
+          email: found.email || undefined,
+        });
+      }
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (title.trim() && url.trim()) {
@@ -256,7 +313,8 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
         categoryId === "" ? null : categoryId,
         itemType,
         itemType === "app" ? launchArgs.trim() || undefined : undefined,
-        itemType === "app" ? targetOs : undefined
+        itemType === "app" ? targetOs : undefined,
+        itemType === "web" ? linkChromeProfile : null
       );
     }
   };
@@ -543,6 +601,57 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
             </div>
           </div>
         </>
+      )}
+
+      {/* Optional Per-Link Chrome Profile Override (Web links on Desktop) */}
+      {itemType === "web" && desktopMode && (
+        <div className="space-y-2">
+          <label className="text-xs font-medium text-gray-400 uppercase flex justify-between">
+            <span>Perfil de Google Chrome (Opcional)</span>
+            <span className="text-[10px] text-white/35 normal-case font-normal">
+              {linkChromeProfile?.mode === "system"
+                ? "Navegador del sistema"
+                : linkChromeProfile
+                ? linkChromeProfile.name || linkChromeProfile.directory
+                : inheritedSpaceMatch
+                ? `Espacio: ${inheritedSpaceMatch.name}`
+                : "Según espacio"}
+            </span>
+          </label>
+          <div className="relative">
+            <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
+              <Globe size={15} />
+            </div>
+            <select
+              value={linkChromeSelectValue}
+              onChange={(e) => handleLinkChromeProfileChange(e.target.value)}
+              className="w-full appearance-none bg-black/20 border border-white/10 rounded-lg pl-10 pr-8 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all cursor-pointer hover:bg-white/5"
+            >
+              <option value="inherit" className="bg-gray-800 text-white">
+                Usar perfil del espacio{" "}
+                {spaceChromeProfile?.mode === "system"
+                  ? "(Navegador del sistema)"
+                  : inheritedSpaceMatch
+                  ? `(${inheritedSpaceMatch.name})`
+                  : "(Automático)"}
+              </option>
+              <option value="system" className="bg-gray-800 text-white">
+                Navegador por defecto del sistema
+              </option>
+              {linkChromeSelectValue === "saved-remote" && linkChromeProfile && (
+                <option value="saved-remote" className="bg-gray-800 text-amber-200">
+                  Guardado: {linkChromeProfile.name || linkChromeProfile.email || linkChromeProfile.directory}
+                </option>
+              )}
+              {chromeProfiles.map((p) => (
+                <option key={p.directory} value={`dir:${p.directory}`} className="bg-gray-800 text-white">
+                  {formatChromeProfileOptionLabel(p)}
+                </option>
+              ))}
+            </select>
+            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none border-l-4 border-l-transparent border-r-4 border-r-transparent border-t-4 border-t-white/50"></div>
+          </div>
+        </div>
       )}
 
       <div className="space-y-2">

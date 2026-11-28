@@ -71,6 +71,8 @@ export const Home = () => {
     iconSize,
     layoutMode,
     updateLayoutMode,
+    chromeProfile,
+    userEmail,
     error,
     clearError
   } = useLaunchpad();
@@ -256,7 +258,10 @@ export const Home = () => {
       }
       return;
     }
-    openExternalLink(link.url);
+    openExternalLink(link.url, {
+      chromeProfile: link.chromeProfile ?? chromeProfile,
+      spaceEmail: userEmail,
+    });
     if (isLauncherMode && desktopPrefs?.autoHideOnLaunch) {
       void getDesktopWindow()?.hide();
     }
@@ -840,8 +845,8 @@ export const Home = () => {
                 categories={categories}
                 initialData={editingLink}
                 currentFolderId={activeFolderId}
-                onSave={(t, u, cIcon, cId, itemType, launchArgs, targetOs) => {
-                    saveLink(t, u, cIcon, cId, editingLink?.id, itemType, launchArgs, targetOs);
+                onSave={(t, u, cIcon, cId, itemType, launchArgs, targetOs, linkChromeProfile) => {
+                    saveLink(t, u, cIcon, cId, editingLink?.id, itemType, launchArgs, targetOs, linkChromeProfile);
                     setIsLinkModalOpen(false);
                     setEditingLink(null);
                 }}

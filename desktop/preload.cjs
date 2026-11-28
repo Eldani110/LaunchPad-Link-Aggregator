@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("launchpadDesktop", {
   isDesktop: true,
   platform: process.platform,
-  openExternal: (url) => ipcRenderer.invoke("desktop:open-external", url),
+  openExternal: (url, options) => ipcRenderer.invoke("desktop:open-external", url, options),
   getAppVersion: () => ipcRenderer.invoke("desktop:get-version"),
   window: {
     getPrefs: () => ipcRenderer.invoke("desktop:window:get-prefs"),
@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("launchpadDesktop", {
     pickApp: () => ipcRenderer.invoke("desktop:launcher:pick-app"),
     listInstalled: (forceRefresh = false) =>
       ipcRenderer.invoke("desktop:launcher:list-installed", forceRefresh),
+    listChromeProfiles: () => ipcRenderer.invoke("desktop:launcher:list-chrome-profiles"),
   },
   updater: {
     getState: () => ipcRenderer.invoke("desktop:updater:get-state"),

@@ -1,4 +1,4 @@
-import { LinkItem, TargetOS } from "../types";
+import { ChromeProfileRef, LinkItem, TargetOS } from "../types";
 
 export type DesktopUpdateStatus =
   | "idle"
@@ -78,10 +78,23 @@ export interface PickLocalAppResult {
   app?: InstalledAppInfo;
 }
 
+export interface ChromeProfileInfo {
+  directory: string;
+  name: string;
+  email: string;
+  gaiaName?: string;
+}
+
+export interface OpenExternalOptions {
+  chromeProfile?: ChromeProfileRef | null;
+  spaceEmail?: string | null;
+}
+
 export interface DesktopLauncherBridge {
   launch: (target: string, args?: string) => Promise<LaunchAppResult>;
   pickApp: () => Promise<PickLocalAppResult>;
   listInstalled: (forceRefresh?: boolean) => Promise<InstalledAppInfo[]>;
+  listChromeProfiles?: () => Promise<ChromeProfileInfo[]>;
 }
 
 export type DesktopWindowMode = "launcher" | "window";
@@ -113,7 +126,7 @@ export interface DesktopWindowBridge {
 export interface LaunchpadDesktopBridge {
   isDesktop: true;
   platform: "win32" | "darwin" | "linux" | string;
-  openExternal: (url: string) => Promise<boolean>;
+  openExternal: (url: string, options?: OpenExternalOptions) => Promise<boolean>;
   getAppVersion: () => Promise<string>;
   window?: DesktopWindowBridge;
   launcher?: DesktopLauncherBridge;
@@ -273,11 +286,66 @@ export const getLocalAppFallbackIcon = (title: string): string => {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 };
 
+export const listChromeProfiles = async (): Promise<ChromeProfileInfo[]> => {
+  const launcher = getDesktopLauncher();
+  if (!launcher?.listChromeProfiles) return [];
+  try {
+    return await launcher.listChromeProfiles();
+  } catch {
+    return [];
+  }
+};
+
+export const formatChromeProfileOptionLabel = (profile: ChromeProfileInfo): string => {
+  if (profile.email) {
+    return `${profile.name} — ${profile.email} (${profile.directory})`;
+  }
+  return `${profile.name} (${profile.directory})`;
+};
+
+export const findMatchingLocalChromeProfile = (
+  profiles: ChromeProfileInfo[],
+  ref: ChromeProfileRef | null | undefined,
+  spaceEmail?: string | null
+): ChromeProfileInfo | null => {
+  if (!profiles.length) return null;
+  if (ref?.mode === "system") return null;
+
+  const norm = (v?: string | null) => String(v || "").trim().toLowerCase();
+
+  if (!ref || ref.mode === "auto") {
+    const targetEmail = norm(spaceEmail);
+    if (!targetEmail) return null;
+    return profiles.find((p) => norm(p.email) === targetEmail) || null;
+  }
+
+  const refEmail = norm(ref.email);
+  if (refEmail) {
+    const byEmail = profiles.find((p) => norm(p.email) === refEmail);
+    if (byEmail) return byEmail;
+  }
+
+  if (ref.directory) {
+    const byDir = profiles.find((p) => p.directory === ref.directory);
+    if (byDir) return byDir;
+  }
+
+  const refName = norm(ref.name);
+  if (refName) {
+    const byName = profiles.find(
+      (p) => norm(p.name) === refName || norm(p.gaiaName) === refName
+    );
+    if (byName) return byName;
+  }
+
+  return null;
+};
+
 /**
- * Opens an external URL in the system default browser on Desktop (Electron),
- * or in a new browser tab on Web.
+ * Opens an external URL in the resolved Chrome profile (if configured/auto-matched on Desktop),
+ * in the system default browser on Desktop (Electron), or in a new browser tab on Web.
  */
-export const openExternalLink = (rawUrl: string): void => {
+export const openExternalLink = (rawUrl: string, options?: OpenExternalOptions): void => {
   const trimmed = rawUrl.trim();
   if (!trimmed) return;
 
@@ -286,7 +354,7 @@ export const openExternalLink = (rawUrl: string): void => {
     : `https://${trimmed}`;
 
   if (window.launchpadDesktop?.openExternal) {
-    void window.launchpadDesktop.openExternal(normalizedUrl);
+    void window.launchpadDesktop.openExternal(normalizedUrl, options);
     return;
   }
 

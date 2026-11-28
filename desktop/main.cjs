@@ -17,7 +17,7 @@ const os = require("os");
 const path = require("path");
 const { pathToFileURL } = require("url");
 const { initUpdater } = require("./updater.cjs");
-const { initLauncher } = require("./launcher.cjs");
+const { initLauncher, openUrlInChromeProfile } = require("./launcher.cjs");
 
 const APP_SCHEME = "app";
 const APP_HOST = "launchpad";
@@ -1276,8 +1276,14 @@ if (hasLock && !NEEDS_KDE_X11_RELAUNCH) {
     });
   }
 
-  ipcMain.handle("desktop:open-external", async (_event, rawUrl) => {
+  ipcMain.handle("desktop:open-external", async (_event, rawUrl, options) => {
     if (typeof rawUrl === "string" && isAllowedExternalUrl(rawUrl)) {
+      if (options && typeof options === "object") {
+        const openedInChrome = await openUrlInChromeProfile(rawUrl, options);
+        if (openedInChrome) {
+          return true;
+        }
+      }
       await shell.openExternal(rawUrl);
       return true;
     }

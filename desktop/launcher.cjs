@@ -617,6 +617,193 @@ async function launchApplication(rawTarget, rawArgs = "") {
   return spawnDetached(bin, [...inlineArgs, ...extraArgs]);
 }
 
+// --- Cross-platform Google Chrome Profile Detection & URL Opening ---
+
+function getChromeCandidates() {
+  const home = os.homedir();
+
+  if (process.platform === "linux") {
+    return [
+      {
+        localState: path.join(home, ".config/google-chrome/Local State"),
+        binaries: ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "google-chrome"],
+      },
+      {
+        localState: path.join(home, ".config/google-chrome-beta/Local State"),
+        binaries: ["/usr/bin/google-chrome-beta", "google-chrome-beta"],
+      },
+      {
+        localState: path.join(home, ".config/chromium/Local State"),
+        binaries: ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "chromium"],
+      },
+      {
+        localState: path.join(home, "snap/chromium/common/chromium/Local State"),
+        binaries: ["/snap/bin/chromium", "/usr/bin/chromium", "chromium"],
+      },
+    ];
+  }
+
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const progFiles = process.env.PROGRAMFILES || "C:\\Program Files";
+    const progFiles86 = process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)";
+    return [
+      {
+        localState: path.join(localAppData, "Google", "Chrome", "User Data", "Local State"),
+        binaries: [
+          path.join(progFiles, "Google", "Chrome", "Application", "chrome.exe"),
+          path.join(progFiles86, "Google", "Chrome", "Application", "chrome.exe"),
+          path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
+        ],
+      },
+    ];
+  }
+
+  if (process.platform === "darwin") {
+    return [
+      {
+        localState: path.join(
+          home,
+          "Library",
+          "Application Support",
+          "Google",
+          "Chrome",
+          "Local State"
+        ),
+        binaries: [
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          path.join(home, "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
+        ],
+      },
+    ];
+  }
+
+  return [];
+}
+
+function findChromeInstallation() {
+  const candidates = getChromeCandidates();
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate.localState)) continue;
+    const binary = candidate.binaries.find(
+      (b) => !path.isAbsolute(b) || fs.existsSync(b)
+    );
+    return {
+      localState: candidate.localState,
+      binary: binary || null,
+    };
+  }
+  return null;
+}
+
+function listChromeProfiles() {
+  const installation = findChromeInstallation();
+  if (!installation) return [];
+
+  try {
+    const raw = fs.readFileSync(installation.localState, "utf8");
+    const parsed = JSON.parse(raw);
+    const infoCache = parsed?.profile?.info_cache;
+    if (!infoCache || typeof infoCache !== "object") return [];
+
+    const profiles = [];
+    for (const [directory, meta] of Object.entries(infoCache)) {
+      if (!directory || directory === "System Profile" || directory === "Guest Profile") {
+        continue;
+      }
+      if (!meta || typeof meta !== "object") continue;
+
+      const name = String(meta.name || meta.shortcut_name || directory).trim();
+      const email = String(meta.user_name || "").trim();
+      const gaiaName = String(meta.gaia_name || "").trim();
+
+      profiles.push({
+        directory,
+        name: name || directory,
+        email,
+        gaiaName,
+      });
+    }
+
+    profiles.sort((a, b) => {
+      if (a.directory === "Default") return -1;
+      if (b.directory === "Default") return 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    return profiles;
+  } catch (err) {
+    console.warn("Could not read Chrome Local State profiles:", err?.message || err);
+    return [];
+  }
+}
+
+function resolveChromeProfileDirectory(profileRef, spaceEmail) {
+  if (profileRef && profileRef.mode === "system") {
+    return null;
+  }
+
+  const profiles = listChromeProfiles();
+  if (profiles.length === 0) return null;
+
+  const normalize = (v) => String(v || "").trim().toLowerCase();
+
+  // Auto-match mode (default when unconfigured or mode === "auto"): match space email
+  if (!profileRef || profileRef.mode === "auto") {
+    const targetEmail = normalize(spaceEmail);
+    if (!targetEmail) return null;
+    const bySpaceEmail = profiles.find((p) => normalize(p.email) === targetEmail);
+    return bySpaceEmail ? bySpaceEmail.directory : null;
+  }
+
+  // Explicit profile mode: match across devices by email -> exact directory -> display/gaia name
+  const refEmail = normalize(profileRef.email);
+  if (refEmail) {
+    const byEmail = profiles.find((p) => normalize(p.email) === refEmail);
+    if (byEmail) return byEmail.directory;
+  }
+
+  const refDir = String(profileRef.directory || "").trim();
+  if (refDir) {
+    const byDir = profiles.find((p) => p.directory === refDir);
+    if (byDir) return byDir.directory;
+  }
+
+  const refName = normalize(profileRef.name);
+  if (refName) {
+    const byName = profiles.find(
+      (p) => normalize(p.name) === refName || normalize(p.gaiaName) === refName
+    );
+    if (byName) return byName.directory;
+  }
+
+  return null;
+}
+
+async function openUrlInChromeProfile(rawUrl, options = {}) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const installation = findChromeInstallation();
+  if (!installation || !installation.binary) return false;
+
+  const profileDir = resolveChromeProfileDirectory(
+    options?.chromeProfile,
+    options?.spaceEmail
+  );
+  if (!profileDir) return false;
+
+  const args = [`--profile-directory=${profileDir}`, rawUrl];
+  const res = await spawnDetached(installation.binary, args);
+  return Boolean(res && res.ok);
+}
+
 function initLauncher({ getMainWindow, onBeforeNativeDialog, onAfterNativeDialog }) {
   let cachedApps = null;
   let cacheTimestamp = 0;
@@ -649,11 +836,17 @@ function initLauncher({ getMainWindow, onBeforeNativeDialog, onAfterNativeDialog
       return [];
     }
   });
+
+  ipcMain.handle("desktop:launcher:list-chrome-profiles", async () => {
+    return listChromeProfiles();
+  });
 }
 
 module.exports = {
   initLauncher,
   launchApplication,
   listInstalledApps,
+  listChromeProfiles,
+  openUrlInChromeProfile,
 };
 

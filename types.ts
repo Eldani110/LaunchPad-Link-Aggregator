@@ -2,6 +2,17 @@
 export type LinkItemType = 'web' | 'app';
 export type TargetOS = 'win32' | 'linux' | 'darwin' | 'all';
 
+export interface ChromeProfileRef {
+  /** 'auto' matches the space's email in Chrome; 'system' forces OS default browser; 'profile' targets a specific Chrome profile */
+  mode: 'auto' | 'system' | 'profile';
+  /** Chrome profile folder name (e.g. "Default", "Profile 9") */
+  directory?: string;
+  /** Chrome profile display name (e.g. "Kálma") for cross-device matching */
+  name?: string;
+  /** Signed-in Google email on the Chrome profile (primary cross-device matcher) */
+  email?: string;
+}
+
 export interface LinkItem {
   id: string;
   title: string;
@@ -9,6 +20,7 @@ export interface LinkItem {
   itemType?: LinkItemType; // Defaults to 'web'; 'app' launches local PC software on Desktop
   targetOs?: TargetOS; // Which desktop OS displays this app ('win32' | 'linux' | 'darwin' | 'all')
   launchArgs?: string; // Optional CLI arguments for local PC software
+  chromeProfile?: ChromeProfileRef | null; // Optional per-link Chrome profile override (null/undefined inherits space default)
   customIconUrl?: string; // Optional custom image URL or local extracted icon data URL
   categoryId?: string | null; // If null, it's on the root desktop
   createdAt: number;
@@ -37,6 +49,7 @@ export interface BackupData {
   logoImage: string;
   iconSize: IconSize;
   layoutMode?: LayoutMode;
+  chromeProfile?: ChromeProfileRef | null;
   lastUpdated: number;
 }
 

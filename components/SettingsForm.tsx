@@ -1,15 +1,22 @@
 
-import React, { useState, useRef, useMemo, useEffect } from "react";
-import { Category, IconSize } from "../types";
+import React, { useState, useRef, useMemo, useEffect, useCallback } from "react";
+import { Category, ChromeProfileRef, IconSize } from "../types";
 import { useLaunchpad } from "../context/LaunchpadContext";
 import { 
   Plus, Trash2, Pencil, Check, X, FolderOpen, Layout, 
   Upload, Cloud, Loader2, LogOut, Grid, ChevronRight, 
-  ChevronDown, CornerDownRight, User, Download, Monitor
+  ChevronDown, CornerDownRight, User, Download, Monitor, Globe, RefreshCw
 } from "lucide-react";
 import { toast } from "sonner";
 import { DesktopUpdatesSection } from "./DesktopUpdatesSection";
-import { getDesktopUpdater, isDesktopApp } from "../services/platform";
+import {
+  ChromeProfileInfo,
+  findMatchingLocalChromeProfile,
+  formatChromeProfileOptionLabel,
+  getDesktopUpdater,
+  isDesktopApp,
+  listChromeProfiles,
+} from "../services/platform";
 
 export type SettingsTab = 'categories' | 'general' | 'desktop';
 
@@ -50,6 +57,8 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
     disconnectCloud,
     iconSize,
     updateIconSize,
+    chromeProfile,
+    updateChromeProfile,
     getCategoryData,
     importCategory,
     importLink,
@@ -88,6 +97,68 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
   const [bgUrl, setBgUrl] = useState(currentBg);
   const [logoUrl, setLogoUrl] = useState(currentLogo);
   const [selectedSize, setSelectedSize] = useState<IconSize>(iconSize);
+  const [selectedChromeProfile, setSelectedChromeProfile] = useState<ChromeProfileRef | null>(
+    chromeProfile ?? null
+  );
+  const [chromeProfiles, setChromeProfiles] = useState<ChromeProfileInfo[]>([]);
+  const [loadingChromeProfiles, setLoadingChromeProfiles] = useState(false);
+
+  const loadLocalChromeProfiles = useCallback(async () => {
+    if (!desktopMode) return;
+    setLoadingChromeProfiles(true);
+    try {
+      const list = await listChromeProfiles();
+      setChromeProfiles(list);
+    } finally {
+      setLoadingChromeProfiles(false);
+    }
+  }, [desktopMode]);
+
+  useEffect(() => {
+    setSelectedChromeProfile(chromeProfile ?? null);
+  }, [chromeProfile]);
+
+  useEffect(() => {
+    if (desktopMode && activeTab === "general") {
+      void loadLocalChromeProfiles();
+    }
+  }, [desktopMode, activeTab, loadLocalChromeProfiles]);
+
+  const matchedSpaceChromeProfile = useMemo(
+    () => findMatchingLocalChromeProfile(chromeProfiles, selectedChromeProfile, userEmail),
+    [chromeProfiles, selectedChromeProfile, userEmail]
+  );
+
+  const spaceChromeSelectValue = useMemo(() => {
+    if (!selectedChromeProfile || selectedChromeProfile.mode === "auto") return "auto";
+    if (selectedChromeProfile.mode === "system") return "system";
+    const matched = findMatchingLocalChromeProfile(chromeProfiles, selectedChromeProfile, userEmail);
+    if (matched) return `dir:${matched.directory}`;
+    return "saved-remote";
+  }, [selectedChromeProfile, chromeProfiles, userEmail]);
+
+  const handleSpaceChromeProfileChange = (val: string) => {
+    if (val === "auto") {
+      setSelectedChromeProfile({ mode: "auto" });
+      return;
+    }
+    if (val === "system") {
+      setSelectedChromeProfile({ mode: "system" });
+      return;
+    }
+    if (val.startsWith("dir:")) {
+      const dir = val.slice(4);
+      const found = chromeProfiles.find((p) => p.directory === dir);
+      if (found) {
+        setSelectedChromeProfile({
+          mode: "profile",
+          directory: found.directory,
+          name: found.name,
+          email: found.email || undefined,
+        });
+      }
+    }
+  };
   
   // File Upload Ref
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -206,6 +277,11 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
     onSaveBg(bgUrl);
     onSaveLogo(logoUrl);
     updateIconSize(selectedSize);
+    if (desktopMode) {
+      updateChromeProfile(
+        selectedChromeProfile?.mode === "auto" ? null : selectedChromeProfile
+      );
+    }
     onCancel(); 
   };
 
@@ -583,6 +659,66 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
                  </button>
               </div>
             </div>
+
+            {/* Chrome Profile per Space (Desktop only) */}
+            {desktopMode && (
+              <div className="p-4 rounded-xl bg-white/[0.04] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-gray-300 uppercase flex items-center gap-2">
+                    <Globe size={14} className="text-blue-400" />
+                    Perfil de Google Chrome para este espacio
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void loadLocalChromeProfiles()}
+                    className="p-1 rounded-md text-white/50 hover:text-white hover:bg-white/10 transition-colors"
+                    title="Volver a detectar perfiles de Chrome"
+                  >
+                    <RefreshCw size={12} className={loadingChromeProfiles ? "animate-spin" : ""} />
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <select
+                    value={spaceChromeSelectValue}
+                    onChange={(e) => handleSpaceChromeProfileChange(e.target.value)}
+                    className="w-full appearance-none bg-black/30 border border-white/10 rounded-lg px-3 py-2.5 pr-8 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all cursor-pointer"
+                  >
+                    <option value="auto" className="bg-gray-900 text-white">
+                      Automático {userEmail ? `(coincidir con ${userEmail})` : "(por correo del espacio)"}
+                    </option>
+                    <option value="system" className="bg-gray-900 text-white">
+                      Navegador por defecto del sistema
+                    </option>
+                    {spaceChromeSelectValue === "saved-remote" && selectedChromeProfile && (
+                      <option value="saved-remote" className="bg-gray-900 text-amber-200">
+                        Guardado: {selectedChromeProfile.name || selectedChromeProfile.email || selectedChromeProfile.directory} (otro equipo)
+                      </option>
+                    )}
+                    {chromeProfiles.map((p) => (
+                      <option key={p.directory} value={`dir:${p.directory}`} className="bg-gray-900 text-white">
+                        {formatChromeProfileOptionLabel(p)}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none border-l-4 border-l-transparent border-r-4 border-r-transparent border-t-4 border-t-white/50" />
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-white/55">
+                  {selectedChromeProfile?.mode === "system" ? (
+                    "Los enlaces de este espacio se abrirán en tu navegador predeterminado (salvo enlaces con perfil propio)."
+                  ) : matchedSpaceChromeProfile ? (
+                    <span className="text-emerald-300/90">
+                      ✓ Los enlaces de este espacio abrirán en Chrome: <strong>{matchedSpaceChromeProfile.name}</strong> ({matchedSpaceChromeProfile.directory}).
+                    </span>
+                  ) : chromeProfiles.length === 0 ? (
+                    "No se detectaron perfiles locales de Google Chrome en este equipo; se usará el navegador predeterminado."
+                  ) : (
+                    "No se encontró un perfil de Chrome con este correo. Elige uno manualmente arriba o se usará el navegador predeterminado."
+                  )}
+                </p>
+              </div>
+            )}
 
             {/* Icon Size */}
             <div className="space-y-2">

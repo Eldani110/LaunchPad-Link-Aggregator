@@ -12,6 +12,7 @@ import {
   AccountTab,
   BackupData,
   Category,
+  ChromeProfileRef,
   IconSize,
   LayoutMode,
   LinkItem,
@@ -35,6 +36,7 @@ interface LaunchpadContextType {
   logoImage: string;
   iconSize: IconSize;
   layoutMode: LayoutMode;
+  chromeProfile: ChromeProfileRef | null;
   saveLink: (
     title: string,
     url: string,
@@ -43,7 +45,8 @@ interface LaunchpadContextType {
     existingId?: string,
     itemType?: LinkItemType,
     launchArgs?: string,
-    targetOs?: TargetOS
+    targetOs?: TargetOS,
+    chromeProfile?: ChromeProfileRef | null
   ) => void;
   deleteLink: (id: string) => void;
   duplicateLink: (id: string) => void;
@@ -65,6 +68,7 @@ interface LaunchpadContextType {
   updateLogoImage: (url: string) => void;
   updateIconSize: (size: IconSize) => void;
   updateLayoutMode: (mode: LayoutMode) => void;
+  updateChromeProfile: (profile: ChromeProfileRef | null) => void;
   // Reorder methods
   replaceLinks: (newLinks: LinkItem[]) => void;
   replaceCategories: (newCategories: Category[]) => void;
@@ -98,6 +102,7 @@ interface WorkspaceSnapshot {
   logoImage: string;
   iconSize: IconSize;
   layoutMode: LayoutMode;
+  chromeProfile: ChromeProfileRef | null;
 }
 
 interface CachedAccountState extends WorkspaceSnapshot {
@@ -123,6 +128,7 @@ const createDefaultWorkspace = (): WorkspaceSnapshot => ({
   logoImage: DEFAULT_LOGO,
   iconSize: "medium",
   layoutMode: "grid",
+  chromeProfile: null,
 });
 
 const serializeWorkspace = (w: WorkspaceSnapshot): string =>
@@ -134,6 +140,7 @@ const serializeWorkspace = (w: WorkspaceSnapshot): string =>
     logoImage: w.logoImage,
     iconSize: w.iconSize,
     layoutMode: w.layoutMode,
+    chromeProfile: w.chromeProfile ?? null,
   });
 
 const readStoredAccounts = (): AccountTab[] => {
@@ -199,6 +206,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [logoImage, setLogoImage] = useState(DEFAULT_LOGO);
   const [iconSize, setIconSize] = useState<IconSize>("medium");
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("grid");
+  const [chromeProfile, setChromeProfile] = useState<ChromeProfileRef | null>(null);
 
   // Multi-account & Firebase Cloud State
   const [accounts, setAccounts] = useState<AccountTab[]>([]);
@@ -230,6 +238,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     logoImage,
     iconSize,
     layoutMode,
+    chromeProfile,
   };
 
   accountsRef.current = accounts;
@@ -270,6 +279,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setLogoImage(snapshot.logoImage);
       setIconSize(snapshot.iconSize);
       setLayoutMode(snapshot.layoutMode);
+      setChromeProfile(snapshot.chromeProfile ?? null);
       setLastSyncTime(syncTime);
     },
     []
@@ -300,6 +310,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         logoImage: snapshot.logoImage,
         iconSize: snapshot.iconSize,
         layoutMode: snapshot.layoutMode,
+        chromeProfile: snapshot.chromeProfile ?? null,
         lastUpdated: timestamp,
       };
 
@@ -416,6 +427,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             logoImage: cached.logoImage,
             iconSize: cached.iconSize,
             layoutMode: cached.layoutMode,
+            chromeProfile: cached.chromeProfile ?? null,
           },
           cached.lastUpdated,
           cached.lastSyncTime
@@ -470,6 +482,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 logoImage: data.logoImage || DEFAULT_LOGO,
                 iconSize: data.iconSize || "medium",
                 layoutMode: data.layoutMode || "grid",
+                chromeProfile: data.chromeProfile ?? null,
               };
 
               applyWorkspaceSnapshot(nextWorkspace, cloudLastUpdated, cloudLastUpdated);
@@ -518,6 +531,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             logoImage: data.logoImage || DEFAULT_LOGO,
             iconSize: data.iconSize || "medium",
             layoutMode: data.layoutMode || "grid",
+            chromeProfile: data.chromeProfile ?? null,
           };
 
           applyWorkspaceSnapshot(nextWorkspace, cloudLastUpdated, cloudLastUpdated);
@@ -698,6 +712,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       logoImage,
       iconSize,
       layoutMode,
+      chromeProfile,
     });
 
     if (currentData !== prevDataRef.current) {
@@ -713,6 +728,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     logoImage,
     iconSize,
     layoutMode,
+    chromeProfile,
     isAuthReady,
     triggerAutoSave,
   ]);
@@ -942,10 +958,12 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       existingId?: string,
       itemType: LinkItemType = "web",
       launchArgs?: string,
-      targetOs?: TargetOS
+      targetOs?: TargetOS,
+      linkChromeProfile?: ChromeProfileRef | null
     ) => {
       const normalizedArgs = launchArgs?.trim() || undefined;
       const resolvedTargetOs = itemType === "app" ? targetOs || "all" : undefined;
+      const resolvedChromeProfile = itemType === "web" ? linkChromeProfile ?? null : null;
 
       if (existingId) {
         setLinks((prev) =>
@@ -960,6 +978,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   itemType,
                   targetOs: resolvedTargetOs,
                   launchArgs: itemType === "app" ? normalizedArgs : undefined,
+                  chromeProfile: resolvedChromeProfile,
                 }
               : l
           )
@@ -972,6 +991,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           itemType,
           ...(resolvedTargetOs ? { targetOs: resolvedTargetOs } : {}),
           ...(itemType === "app" && normalizedArgs ? { launchArgs: normalizedArgs } : {}),
+          ...(resolvedChromeProfile ? { chromeProfile: resolvedChromeProfile } : {}),
           customIconUrl,
           categoryId: categoryId,
           createdAt: Date.now(),
@@ -1184,6 +1204,10 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setLayoutMode(mode);
   }, []);
 
+  const updateChromeProfile = useCallback((profile: ChromeProfileRef | null) => {
+    setChromeProfile(profile);
+  }, []);
+
   const replaceLinks = useCallback((newLinks: LinkItem[]) => {
     setLinks(newLinks);
   }, []);
@@ -1201,6 +1225,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       logoImage,
       iconSize,
       layoutMode,
+      chromeProfile,
       saveLink,
       deleteLink,
       duplicateLink,
@@ -1217,6 +1242,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateLogoImage,
       updateIconSize,
       updateLayoutMode,
+      updateChromeProfile,
       replaceLinks,
       replaceCategories,
       accounts,
@@ -1246,6 +1272,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       logoImage,
       iconSize,
       layoutMode,
+      chromeProfile,
       saveLink,
       deleteLink,
       duplicateLink,
@@ -1262,6 +1289,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateLogoImage,
       updateIconSize,
       updateLayoutMode,
+      updateChromeProfile,
       replaceLinks,
       replaceCategories,
       accounts,
