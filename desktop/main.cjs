@@ -745,11 +745,15 @@ function showMainWindow() {
   updaterController?.checkIfStale?.();
 }
 
-function hideMainWindow() {
+function hideMainWindow({ restorePreviousApp = true } = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (process.platform === "darwin" && desktopPrefs.windowMode === "launcher") {
+  if (
+    process.platform === "darwin" &&
+    desktopPrefs.windowMode === "launcher" &&
+    restorePreviousApp
+  ) {
     mainWindow.hide();
-    // Return focus gracefully to previous macOS app
+    // Return focus gracefully to previous macOS app only when dismissing without launching
     try {
       app.hide();
     } catch {
@@ -1297,8 +1301,8 @@ if (hasLock && !NEEDS_KDE_X11_RELAUNCH) {
   ipcMain.handle("desktop:window:update-prefs", (_event, patch) =>
     updateDesktopPrefs(patch || {})
   );
-  ipcMain.handle("desktop:window:hide", () => {
-    hideMainWindow();
+  ipcMain.handle("desktop:window:hide", (_event, options) => {
+    hideMainWindow(options && typeof options === "object" ? options : undefined);
     return true;
   });
   ipcMain.handle("desktop:window:show", () => {

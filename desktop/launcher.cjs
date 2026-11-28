@@ -1,5 +1,5 @@
 const { app, dialog, ipcMain, nativeImage, shell } = require("electron");
-const { spawn } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -617,28 +617,249 @@ async function launchApplication(rawTarget, rawArgs = "") {
   return spawnDetached(bin, [...inlineArgs, ...extraArgs]);
 }
 
-// --- Cross-platform Google Chrome Profile Detection & URL Opening ---
+// --- Cross-platform Chromium Browser & Profile Detection + URL Opening ---
 
-function getChromeCandidates() {
+function getSafeAppDataDir() {
+  try {
+    if (app && typeof app.getPath === "function") {
+      return app.getPath("appData");
+    }
+  } catch {
+    // ignore outside Electron runtime
+  }
   const home = os.homedir();
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support");
+  }
+  if (process.platform === "win32") {
+    return process.env.APPDATA || path.join(home, "AppData", "Roaming");
+  }
+  return path.join(home, ".config");
+}
+
+function detectDefaultBrowserInfo() {
+  if (process.platform === "darwin") {
+    try {
+      const plistPath = path.join(
+        os.homedir(),
+        "Library",
+        "Preferences",
+        "com.apple.LaunchServices",
+        "com.apple.launchservices.secure.plist"
+      );
+      if (fs.existsSync(plistPath)) {
+        const rawJson = execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", plistPath], {
+          encoding: "utf8",
+          timeout: 2000,
+        });
+        const parsed = JSON.parse(rawJson);
+        const handlers = Array.isArray(parsed?.LSHandlers) ? parsed.LSHandlers : [];
+        const httpsHandler =
+          handlers.find((h) => String(h?.LSHandlerURLScheme || "").toLowerCase() === "https") ||
+          handlers.find((h) => String(h?.LSHandlerURLScheme || "").toLowerCase() === "http");
+        const bundleId = String(
+          httpsHandler?.LSHandlerRoleAll || httpsHandler?.LSHandlerRoleViewer || ""
+        )
+          .trim()
+          .toLowerCase();
+
+        if (bundleId) {
+          const map = {
+            "com.google.chrome": { id: "chrome", name: "Google Chrome" },
+            "com.google.chrome.beta": { id: "chrome-beta", name: "Google Chrome Beta" },
+            "com.google.chrome.canary": { id: "chrome-canary", name: "Google Chrome Canary" },
+            "com.brave.browser": { id: "brave", name: "Brave" },
+            "com.microsoft.edgemac": { id: "edge", name: "Microsoft Edge" },
+            "com.vivaldi.vivaldi": { id: "vivaldi", name: "Vivaldi" },
+            "company.thebrowser.browser": { id: "arc", name: "Arc" },
+            "org.chromium.chromium": { id: "chromium", name: "Chromium" },
+            "com.apple.safari": { id: "safari", name: "Safari" },
+            "org.mozilla.firefox": { id: "firefox", name: "Firefox" },
+          };
+          if (map[bundleId]) return map[bundleId];
+          return { id: bundleId, name: bundleId };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { id: "safari", name: "Safari" };
+  }
+
+  if (process.platform === "linux") {
+    try {
+      const raw = execFileSync("xdg-settings", ["get", "default-web-browser"], {
+        encoding: "utf8",
+        timeout: 1500,
+      })
+        .trim()
+        .toLowerCase();
+      if (raw.includes("google-chrome-beta")) return { id: "chrome-beta", name: "Google Chrome Beta" };
+      if (raw.includes("google-chrome")) return { id: "chrome", name: "Google Chrome" };
+      if (raw.includes("brave")) return { id: "brave", name: "Brave" };
+      if (raw.includes("microsoft-edge")) return { id: "edge", name: "Microsoft Edge" };
+      if (raw.includes("vivaldi")) return { id: "vivaldi", name: "Vivaldi" };
+      if (raw.includes("chromium")) return { id: "chromium", name: "Chromium" };
+      if (raw.includes("firefox")) return { id: "firefox", name: "Firefox" };
+      if (raw) return { id: raw.replace(/\.desktop$/, ""), name: raw.replace(/\.desktop$/, "") };
+    } catch {
+      // ignore
+    }
+    return { id: null, name: null };
+  }
+
+  if (process.platform === "win32") {
+    try {
+      const out = execFileSync(
+        "reg",
+        [
+          "query",
+          "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+          "/v",
+          "ProgId",
+        ],
+        { encoding: "utf8", timeout: 1500 }
+      ).toLowerCase();
+      if (out.includes("chromehtml")) return { id: "chrome", name: "Google Chrome" };
+      if (out.includes("bravehtml")) return { id: "brave", name: "Brave" };
+      if (out.includes("msedgehtm")) return { id: "edge", name: "Microsoft Edge" };
+      if (out.includes("vivaldihtm")) return { id: "vivaldi", name: "Vivaldi" };
+      if (out.includes("firefoxurl")) return { id: "firefox", name: "Firefox" };
+    } catch {
+      // ignore
+    }
+    return { id: null, name: null };
+  }
+
+  return { id: null, name: null };
+}
+
+function getBrowserCandidates() {
+  const home = os.homedir();
+  const appData = getSafeAppDataDir();
+
+  if (process.platform === "darwin") {
+    const appSupport = appData || path.join(home, "Library", "Application Support");
+    const appDirs = ["/Applications", path.join(home, "Applications")];
+    const macAppBundles = (bundleName) => appDirs.map((d) => path.join(d, bundleName));
+
+    return [
+      {
+        id: "chrome",
+        name: "Google Chrome",
+        localState: path.join(appSupport, "Google", "Chrome", "Local State"),
+        appBundles: macAppBundles("Google Chrome.app"),
+        binaries: macAppBundles("Google Chrome.app").map((a) =>
+          path.join(a, "Contents", "MacOS", "Google Chrome")
+        ),
+      },
+      {
+        id: "chrome-beta",
+        name: "Google Chrome Beta",
+        localState: path.join(appSupport, "Google", "Chrome Beta", "Local State"),
+        appBundles: macAppBundles("Google Chrome Beta.app"),
+        binaries: macAppBundles("Google Chrome Beta.app").map((a) =>
+          path.join(a, "Contents", "MacOS", "Google Chrome Beta")
+        ),
+      },
+      {
+        id: "chrome-canary",
+        name: "Google Chrome Canary",
+        localState: path.join(appSupport, "Google", "Chrome Canary", "Local State"),
+        appBundles: macAppBundles("Google Chrome Canary.app"),
+        binaries: macAppBundles("Google Chrome Canary.app").map((a) =>
+          path.join(a, "Contents", "MacOS", "Google Chrome Canary")
+        ),
+      },
+      {
+        id: "brave",
+        name: "Brave",
+        localState: path.join(appSupport, "BraveSoftware", "Brave-Browser", "Local State"),
+        appBundles: macAppBundles("Brave Browser.app"),
+        binaries: macAppBundles("Brave Browser.app").map((a) =>
+          path.join(a, "Contents", "MacOS", "Brave Browser")
+        ),
+      },
+      {
+        id: "edge",
+        name: "Microsoft Edge",
+        localState: path.join(appSupport, "Microsoft Edge", "Local State"),
+        appBundles: macAppBundles("Microsoft Edge.app"),
+        binaries: macAppBundles("Microsoft Edge.app").map((a) =>
+          path.join(a, "Contents", "MacOS", "Microsoft Edge")
+        ),
+      },
+      {
+        id: "vivaldi",
+        name: "Vivaldi",
+        localState: path.join(appSupport, "Vivaldi", "Local State"),
+        appBundles: macAppBundles("Vivaldi.app"),
+        binaries: macAppBundles("Vivaldi.app").map((a) =>
+          path.join(a, "Contents", "MacOS", "Vivaldi")
+        ),
+      },
+      {
+        id: "arc",
+        name: "Arc",
+        localState: path.join(appSupport, "Arc", "User Data", "Local State"),
+        appBundles: macAppBundles("Arc.app"),
+        binaries: macAppBundles("Arc.app").map((a) => path.join(a, "Contents", "MacOS", "Arc")),
+      },
+      {
+        id: "chromium",
+        name: "Chromium",
+        localState: path.join(appSupport, "Chromium", "Local State"),
+        appBundles: macAppBundles("Chromium.app"),
+        binaries: macAppBundles("Chromium.app").map((a) =>
+          path.join(a, "Contents", "MacOS", "Chromium")
+        ),
+      },
+    ];
+  }
 
   if (process.platform === "linux") {
     return [
       {
+        id: "chrome",
+        name: "Google Chrome",
         localState: path.join(home, ".config/google-chrome/Local State"),
-        binaries: ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "google-chrome"],
+        binaries: ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome"],
       },
       {
+        id: "chrome-beta",
+        name: "Google Chrome Beta",
         localState: path.join(home, ".config/google-chrome-beta/Local State"),
-        binaries: ["/usr/bin/google-chrome-beta", "google-chrome-beta"],
+        binaries: ["/usr/bin/google-chrome-beta"],
       },
       {
+        id: "brave",
+        name: "Brave",
+        localState: path.join(home, ".config/BraveSoftware/Brave-Browser/Local State"),
+        binaries: ["/usr/bin/brave-browser", "/usr/bin/brave-browser-stable", "/snap/bin/brave"],
+      },
+      {
+        id: "edge",
+        name: "Microsoft Edge",
+        localState: path.join(home, ".config/microsoft-edge/Local State"),
+        binaries: ["/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"],
+      },
+      {
+        id: "vivaldi",
+        name: "Vivaldi",
+        localState: path.join(home, ".config/vivaldi/Local State"),
+        binaries: ["/usr/bin/vivaldi", "/usr/bin/vivaldi-stable"],
+      },
+      {
+        id: "chromium",
+        name: "Chromium",
         localState: path.join(home, ".config/chromium/Local State"),
-        binaries: ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "chromium"],
+        binaries: ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"],
       },
       {
+        id: "chromium",
+        name: "Chromium",
         localState: path.join(home, "snap/chromium/common/chromium/Local State"),
-        binaries: ["/snap/bin/chromium", "/usr/bin/chromium", "chromium"],
+        binaries: ["/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser"],
       },
     ];
   }
@@ -649,6 +870,8 @@ function getChromeCandidates() {
     const progFiles86 = process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)";
     return [
       {
+        id: "chrome",
+        name: "Google Chrome",
         localState: path.join(localAppData, "Google", "Chrome", "User Data", "Local State"),
         binaries: [
           path.join(progFiles, "Google", "Chrome", "Application", "chrome.exe"),
@@ -656,23 +879,38 @@ function getChromeCandidates() {
           path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
         ],
       },
-    ];
-  }
-
-  if (process.platform === "darwin") {
-    return [
       {
+        id: "brave",
+        name: "Brave",
         localState: path.join(
-          home,
-          "Library",
-          "Application Support",
-          "Google",
-          "Chrome",
+          localAppData,
+          "BraveSoftware",
+          "Brave-Browser",
+          "User Data",
           "Local State"
         ),
         binaries: [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          path.join(home, "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
+          path.join(progFiles, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+          path.join(progFiles86, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+          path.join(localAppData, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+        ],
+      },
+      {
+        id: "edge",
+        name: "Microsoft Edge",
+        localState: path.join(localAppData, "Microsoft", "Edge", "User Data", "Local State"),
+        binaries: [
+          path.join(progFiles86, "Microsoft", "Edge", "Application", "msedge.exe"),
+          path.join(progFiles, "Microsoft", "Edge", "Application", "msedge.exe"),
+        ],
+      },
+      {
+        id: "vivaldi",
+        name: "Vivaldi",
+        localState: path.join(localAppData, "Vivaldi", "User Data", "Local State"),
+        binaries: [
+          path.join(localAppData, "Vivaldi", "Application", "vivaldi.exe"),
+          path.join(progFiles, "Vivaldi", "Application", "vivaldi.exe"),
         ],
       },
     ];
@@ -681,27 +919,50 @@ function getChromeCandidates() {
   return [];
 }
 
-function findChromeInstallation() {
-  const candidates = getChromeCandidates();
+function findInstalledChromiumBrowsers() {
+  const defaultBrowser = detectDefaultBrowserInfo();
+  const candidates = getBrowserCandidates();
+  const seenIds = new Set();
+  const installed = [];
+
   for (const candidate of candidates) {
+    if (seenIds.has(candidate.id)) continue;
     if (!fs.existsSync(candidate.localState)) continue;
-    const binary = candidate.binaries.find(
-      (b) => !path.isAbsolute(b) || fs.existsSync(b)
-    );
-    return {
+
+    const appBundle = Array.isArray(candidate.appBundles)
+      ? candidate.appBundles.find((a) => fs.existsSync(a)) || null
+      : null;
+    const binary = Array.isArray(candidate.binaries)
+      ? candidate.binaries.find((b) => fs.existsSync(b)) || null
+      : null;
+
+    if (!appBundle && !binary) continue;
+
+    seenIds.add(candidate.id);
+    installed.push({
+      id: candidate.id,
+      name: candidate.name,
       localState: candidate.localState,
-      binary: binary || null,
-    };
+      appBundle,
+      binary,
+      isDefaultBrowser: Boolean(defaultBrowser.id && defaultBrowser.id === candidate.id),
+    });
   }
-  return null;
+
+  // Prioritize the OS default Chromium browser first, then Google Chrome, then others
+  installed.sort((a, b) => {
+    if (a.isDefaultBrowser !== b.isDefaultBrowser) return a.isDefaultBrowser ? -1 : 1;
+    if (a.id === "chrome" && b.id !== "chrome") return -1;
+    if (b.id === "chrome" && a.id !== "chrome") return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return { defaultBrowser, installed };
 }
 
-function listChromeProfiles() {
-  const installation = findChromeInstallation();
-  if (!installation) return [];
-
+function readProfilesFromLocalState(browser) {
   try {
-    const raw = fs.readFileSync(installation.localState, "utf8");
+    const raw = fs.readFileSync(browser.localState, "utf8");
     const parsed = JSON.parse(raw);
     const infoCache = parsed?.profile?.info_cache;
     if (!infoCache || typeof infoCache !== "object") return [];
@@ -722,6 +983,9 @@ function listChromeProfiles() {
         name: name || directory,
         email,
         gaiaName,
+        browserId: browser.id,
+        browserName: browser.name,
+        isDefaultBrowser: browser.isDefaultBrowser,
       });
     }
 
@@ -733,51 +997,108 @@ function listChromeProfiles() {
 
     return profiles;
   } catch (err) {
-    console.warn("Could not read Chrome Local State profiles:", err?.message || err);
+    console.warn(`Could not read profiles for ${browser.name}:`, err?.message || err);
     return [];
   }
 }
 
-function resolveChromeProfileDirectory(profileRef, spaceEmail) {
+function getBrowserEnvironment() {
+  const { defaultBrowser, installed } = findInstalledChromiumBrowsers();
+  const profiles = [];
+  for (const browser of installed) {
+    profiles.push(...readProfilesFromLocalState(browser));
+  }
+  return {
+    defaultBrowserId: defaultBrowser.id,
+    defaultBrowserName: defaultBrowser.name,
+    browsers: installed.map((b) => ({
+      id: b.id,
+      name: b.name,
+      isDefaultBrowser: b.isDefaultBrowser,
+    })),
+    profiles,
+    _installedMap: installed,
+  };
+}
+
+function listChromeProfiles() {
+  return getBrowserEnvironment().profiles;
+}
+
+function resolveBrowserProfileTarget(profileRef, spaceEmail) {
   if (profileRef && profileRef.mode === "system") {
     return null;
   }
 
-  const profiles = listChromeProfiles();
+  const env = getBrowserEnvironment();
+  const { profiles, _installedMap } = env;
   if (profiles.length === 0) return null;
 
   const normalize = (v) => String(v || "").trim().toLowerCase();
 
-  // Auto-match mode (default when unconfigured or mode === "auto"): match space email
+  // Helper: prefer requested browserId if present, else OS default Chromium browser (already sorted first)
+  const pickBest = (matches, preferredBrowserId) => {
+    if (!matches.length) return null;
+    if (preferredBrowserId) {
+      const exactBrowser = matches.find((m) => m.browserId === preferredBrowserId);
+      if (exactBrowser) return exactBrowser;
+    }
+    return matches[0];
+  };
+
+  let matchedProfile = null;
+
   if (!profileRef || profileRef.mode === "auto") {
+    // Auto-match mode: match space email across detected browsers (default browser prioritized)
     const targetEmail = normalize(spaceEmail);
-    if (!targetEmail) return null;
-    const bySpaceEmail = profiles.find((p) => normalize(p.email) === targetEmail);
-    return bySpaceEmail ? bySpaceEmail.directory : null;
+    if (targetEmail) {
+      const emailMatches = profiles.filter((p) => normalize(p.email) === targetEmail);
+      matchedProfile = pickBest(emailMatches, null);
+    }
+  } else {
+    const prefBrowserId = String(profileRef.browserId || "").trim() || null;
+    const refEmail = normalize(profileRef.email);
+    const refName = normalize(profileRef.name);
+    const refDir = String(profileRef.directory || "").trim();
+
+    // 1. Cross-device exact email match (highest accuracy across Ubuntu, macOS, Windows)
+    if (refEmail) {
+      const byEmail = profiles.filter((p) => normalize(p.email) === refEmail);
+      matchedProfile = pickBest(byEmail, prefBrowserId);
+    }
+
+    // 2. Display / Gaia name match (e.g. profiles without signed-in Google email across devices)
+    if (!matchedProfile && refName) {
+      const byName = profiles.filter(
+        (p) => normalize(p.name) === refName || normalize(p.gaiaName) === refName
+      );
+      matchedProfile = pickBest(byName, prefBrowserId);
+    }
+
+    // 3. Exact directory match ONLY when it does not conflict with a different email/name
+    //    (prevents Ubuntu's "Profile 5" from opening an unrelated "Profile 5" on macOS)
+    if (!matchedProfile && refDir) {
+      const byDir = profiles.filter((p) => {
+        if (p.directory !== refDir) return false;
+        if (refEmail && p.email && normalize(p.email) !== refEmail) return false;
+        if (refName && p.name && normalize(p.name) !== refName && normalize(p.gaiaName) !== refName) {
+          return false;
+        }
+        return true;
+      });
+      matchedProfile = pickBest(byDir, prefBrowserId);
+    }
   }
 
-  // Explicit profile mode: match across devices by email -> exact directory -> display/gaia name
-  const refEmail = normalize(profileRef.email);
-  if (refEmail) {
-    const byEmail = profiles.find((p) => normalize(p.email) === refEmail);
-    if (byEmail) return byEmail.directory;
-  }
+  if (!matchedProfile) return null;
 
-  const refDir = String(profileRef.directory || "").trim();
-  if (refDir) {
-    const byDir = profiles.find((p) => p.directory === refDir);
-    if (byDir) return byDir.directory;
-  }
+  const browser = _installedMap.find((b) => b.id === matchedProfile.browserId);
+  if (!browser) return null;
 
-  const refName = normalize(profileRef.name);
-  if (refName) {
-    const byName = profiles.find(
-      (p) => normalize(p.name) === refName || normalize(p.gaiaName) === refName
-    );
-    if (byName) return byName.directory;
-  }
-
-  return null;
+  return {
+    browser,
+    profile: matchedProfile,
+  };
 }
 
 async function openUrlInChromeProfile(rawUrl, options = {}) {
@@ -790,17 +1111,30 @@ async function openUrlInChromeProfile(rawUrl, options = {}) {
     return false;
   }
 
-  const installation = findChromeInstallation();
-  if (!installation || !installation.binary) return false;
+  const target = resolveBrowserProfileTarget(options?.chromeProfile, options?.spaceEmail);
+  if (!target) return false;
 
-  const profileDir = resolveChromeProfileDirectory(
-    options?.chromeProfile,
-    options?.spaceEmail
-  );
-  if (!profileDir) return false;
+  const { browser, profile } = target;
 
-  const args = [`--profile-directory=${profileDir}`, rawUrl];
-  const res = await spawnDetached(installation.binary, args);
+  // On macOS, launch via LaunchServices (`open -na <App.app> --args ...`) so macOS
+  // properly forwards --profile-directory to a running browser AND brings it to foreground.
+  if (process.platform === "darwin" && browser.appBundle) {
+    const res = await spawnDetached("/usr/bin/open", [
+      "-na",
+      browser.appBundle,
+      "--args",
+      `--profile-directory=${profile.directory}`,
+      rawUrl,
+    ]);
+    if (res && res.ok) return true;
+  }
+
+  if (!browser.binary) return false;
+
+  const res = await spawnDetached(browser.binary, [
+    `--profile-directory=${profile.directory}`,
+    rawUrl,
+  ]);
   return Boolean(res && res.ok);
 }
 
@@ -840,6 +1174,16 @@ function initLauncher({ getMainWindow, onBeforeNativeDialog, onAfterNativeDialog
   ipcMain.handle("desktop:launcher:list-chrome-profiles", async () => {
     return listChromeProfiles();
   });
+
+  ipcMain.handle("desktop:launcher:get-browser-env", async () => {
+    const env = getBrowserEnvironment();
+    return {
+      defaultBrowserId: env.defaultBrowserId,
+      defaultBrowserName: env.defaultBrowserName,
+      browsers: env.browsers,
+      profiles: env.profiles,
+    };
+  });
 }
 
 module.exports = {
@@ -847,6 +1191,8 @@ module.exports = {
   launchApplication,
   listInstalledApps,
   listChromeProfiles,
+  getBrowserEnvironment,
+  resolveBrowserProfileTarget,
   openUrlInChromeProfile,
 };
 

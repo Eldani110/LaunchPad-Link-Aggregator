@@ -251,7 +251,7 @@ export const Home = () => {
       if (result.ok) {
         toast.success(`Abriendo ${link.title}...`);
         if (isLauncherMode && desktopPrefs?.autoHideOnLaunch) {
-          void getDesktopWindow()?.hide();
+          void getDesktopWindow()?.hide({ restorePreviousApp: false });
         }
       } else {
         toast.error(result.error || `No se pudo abrir "${link.title}".`);
@@ -263,7 +263,7 @@ export const Home = () => {
       spaceEmail: userEmail,
     });
     if (isLauncherMode && desktopPrefs?.autoHideOnLaunch) {
-      void getDesktopWindow()?.hide();
+      void getDesktopWindow()?.hide({ restorePreviousApp: false });
     }
   };
 

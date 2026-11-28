@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld("launchpadDesktop", {
   window: {
     getPrefs: () => ipcRenderer.invoke("desktop:window:get-prefs"),
     updatePrefs: (patch) => ipcRenderer.invoke("desktop:window:update-prefs", patch),
-    hide: () => ipcRenderer.invoke("desktop:window:hide"),
+    hide: (options) => ipcRenderer.invoke("desktop:window:hide", options),
     show: () => ipcRenderer.invoke("desktop:window:show"),
     toggle: () => ipcRenderer.invoke("desktop:window:toggle"),
     setAutoHidePaused: (paused) =>
@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld("launchpadDesktop", {
     listInstalled: (forceRefresh = false) =>
       ipcRenderer.invoke("desktop:launcher:list-installed", forceRefresh),
     listChromeProfiles: () => ipcRenderer.invoke("desktop:launcher:list-chrome-profiles"),
+    getBrowserEnv: () => ipcRenderer.invoke("desktop:launcher:get-browser-env"),
   },
   updater: {
     getState: () => ipcRenderer.invoke("desktop:updater:get-state"),

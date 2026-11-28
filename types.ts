@@ -3,13 +3,17 @@ export type LinkItemType = 'web' | 'app';
 export type TargetOS = 'win32' | 'linux' | 'darwin' | 'all';
 
 export interface ChromeProfileRef {
-  /** 'auto' matches the space's email in Chrome; 'system' forces OS default browser; 'profile' targets a specific Chrome profile */
+  /** 'auto' matches the space's email in the detected Chromium browser; 'system' forces OS default browser; 'profile' targets a specific browser profile */
   mode: 'auto' | 'system' | 'profile';
-  /** Chrome profile folder name (e.g. "Default", "Profile 9") */
+  /** Browser identifier (e.g. "chrome", "brave", "edge", "arc", "vivaldi", "chromium") */
+  browserId?: string;
+  /** Human-readable browser name (e.g. "Google Chrome", "Brave") */
+  browserName?: string;
+  /** Chrome/Chromium profile folder name (e.g. "Default", "Profile 9") */
   directory?: string;
-  /** Chrome profile display name (e.g. "Kálma") for cross-device matching */
+  /** Profile display name (e.g. "Kálma") for cross-device matching */
   name?: string;
-  /** Signed-in Google email on the Chrome profile (primary cross-device matcher) */
+  /** Signed-in Google email on the browser profile (primary cross-device matcher) */
   email?: string;
 }
 

@@ -10,12 +10,14 @@ import {
 import { toast } from "sonner";
 import { DesktopUpdatesSection } from "./DesktopUpdatesSection";
 import {
+  BrowserEnvironmentInfo,
   ChromeProfileInfo,
   findMatchingLocalChromeProfile,
   formatChromeProfileOptionLabel,
+  getBrowserEnvironment,
+  getChromeProfileKey,
   getDesktopUpdater,
   isDesktopApp,
-  listChromeProfiles,
 } from "../services/platform";
 
 export type SettingsTab = 'categories' | 'general' | 'desktop';
@@ -101,14 +103,16 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
     chromeProfile ?? null
   );
   const [chromeProfiles, setChromeProfiles] = useState<ChromeProfileInfo[]>([]);
+  const [browserEnv, setBrowserEnv] = useState<BrowserEnvironmentInfo | null>(null);
   const [loadingChromeProfiles, setLoadingChromeProfiles] = useState(false);
 
   const loadLocalChromeProfiles = useCallback(async () => {
     if (!desktopMode) return;
     setLoadingChromeProfiles(true);
     try {
-      const list = await listChromeProfiles();
-      setChromeProfiles(list);
+      const env = await getBrowserEnvironment();
+      setBrowserEnv(env);
+      setChromeProfiles(env.profiles);
     } finally {
       setLoadingChromeProfiles(false);
     }
@@ -124,6 +128,8 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
     }
   }, [desktopMode, activeTab, loadLocalChromeProfiles]);
 
+  const hasMultipleBrowsers = (browserEnv?.browsers?.length || 0) > 1;
+
   const matchedSpaceChromeProfile = useMemo(
     () => findMatchingLocalChromeProfile(chromeProfiles, selectedChromeProfile, userEmail),
     [chromeProfiles, selectedChromeProfile, userEmail]
@@ -133,7 +139,7 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
     if (!selectedChromeProfile || selectedChromeProfile.mode === "auto") return "auto";
     if (selectedChromeProfile.mode === "system") return "system";
     const matched = findMatchingLocalChromeProfile(chromeProfiles, selectedChromeProfile, userEmail);
-    if (matched) return `dir:${matched.directory}`;
+    if (matched) return `prof:${getChromeProfileKey(matched)}`;
     return "saved-remote";
   }, [selectedChromeProfile, chromeProfiles, userEmail]);
 
@@ -146,12 +152,14 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
       setSelectedChromeProfile({ mode: "system" });
       return;
     }
-    if (val.startsWith("dir:")) {
-      const dir = val.slice(4);
-      const found = chromeProfiles.find((p) => p.directory === dir);
+    if (val.startsWith("prof:")) {
+      const key = val.slice(5);
+      const found = chromeProfiles.find((p) => getChromeProfileKey(p) === key);
       if (found) {
         setSelectedChromeProfile({
           mode: "profile",
+          browserId: found.browserId,
+          browserName: found.browserName,
           directory: found.directory,
           name: found.name,
           email: found.email || undefined,
@@ -660,23 +668,30 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
               </div>
             </div>
 
-            {/* Chrome Profile per Space (Desktop only) */}
+            {/* Browser / Chrome Profile per Space (Desktop only) */}
             {desktopMode && (
               <div className="p-4 rounded-xl bg-white/[0.04] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-medium text-gray-300 uppercase flex items-center gap-2">
                     <Globe size={14} className="text-blue-400" />
-                    Perfil de Google Chrome para este espacio
+                    Perfil de navegador para este espacio
                   </label>
                   <button
                     type="button"
                     onClick={() => void loadLocalChromeProfiles()}
                     className="p-1 rounded-md text-white/50 hover:text-white hover:bg-white/10 transition-colors"
-                    title="Volver a detectar perfiles de Chrome"
+                    title="Volver a detectar navegadores y perfiles"
                   >
                     <RefreshCw size={12} className={loadingChromeProfiles ? "animate-spin" : ""} />
                   </button>
                 </div>
+
+                {browserEnv?.defaultBrowserName && (
+                  <p className="text-[11px] text-white/45">
+                    Navegador predeterminado en este equipo:{" "}
+                    <span className="text-white/80 font-medium">{browserEnv.defaultBrowserName}</span>
+                  </p>
+                )}
 
                 <div className="relative">
                   <select
@@ -689,17 +704,21 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
                     </option>
                     <option value="system" className="bg-gray-900 text-white">
                       Navegador por defecto del sistema
+                      {browserEnv?.defaultBrowserName ? ` (${browserEnv.defaultBrowserName})` : ""}
                     </option>
                     {spaceChromeSelectValue === "saved-remote" && selectedChromeProfile && (
                       <option value="saved-remote" className="bg-gray-900 text-amber-200">
                         Guardado: {selectedChromeProfile.name || selectedChromeProfile.email || selectedChromeProfile.directory} (otro equipo)
                       </option>
                     )}
-                    {chromeProfiles.map((p) => (
-                      <option key={p.directory} value={`dir:${p.directory}`} className="bg-gray-900 text-white">
-                        {formatChromeProfileOptionLabel(p)}
-                      </option>
-                    ))}
+                    {chromeProfiles.map((p) => {
+                      const key = getChromeProfileKey(p);
+                      return (
+                        <option key={key} value={`prof:${key}`} className="bg-gray-900 text-white">
+                          {formatChromeProfileOptionLabel(p, hasMultipleBrowsers)}
+                        </option>
+                      );
+                    })}
                   </select>
                   <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none border-l-4 border-l-transparent border-r-4 border-r-transparent border-t-4 border-t-white/50" />
                 </div>
@@ -709,12 +728,13 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
                     "Los enlaces de este espacio se abrirán en tu navegador predeterminado (salvo enlaces con perfil propio)."
                   ) : matchedSpaceChromeProfile ? (
                     <span className="text-emerald-300/90">
-                      ✓ Los enlaces de este espacio abrirán en Chrome: <strong>{matchedSpaceChromeProfile.name}</strong> ({matchedSpaceChromeProfile.directory}).
+                      ✓ Los enlaces abrirán en <strong>{matchedSpaceChromeProfile.browserName || "Chrome"}</strong>:{" "}
+                      <strong>{matchedSpaceChromeProfile.name}</strong> ({matchedSpaceChromeProfile.directory}).
                     </span>
                   ) : chromeProfiles.length === 0 ? (
-                    "No se detectaron perfiles locales de Google Chrome en este equipo; se usará el navegador predeterminado."
+                    "No se detectaron perfiles de Chrome/Chromium en este equipo; se usará el navegador predeterminado."
                   ) : (
-                    "No se encontró un perfil de Chrome con este correo. Elige uno manualmente arriba o se usará el navegador predeterminado."
+                    "No se encontró un perfil con este correo. Elige uno manualmente arriba o se usará el navegador predeterminado."
                   )}
                 </p>
               </div>

@@ -23,6 +23,8 @@ import {
   ChromeProfileInfo,
   findMatchingLocalChromeProfile,
   formatChromeProfileOptionLabel,
+  getBrowserEnvironment,
+  getChromeProfileKey,
   getCurrentDesktopOS,
   getDesktopLauncher,
   getDesktopPlatform,
@@ -31,7 +33,6 @@ import {
   inferTargetOSFromPath,
   InstalledAppInfo,
   isDesktopApp,
-  listChromeProfiles,
 } from "../services/platform";
 import { toast } from "sonner";
 
@@ -75,6 +76,7 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
   const [launchArgs, setLaunchArgs] = useState("");
   const [linkChromeProfile, setLinkChromeProfile] = useState<ChromeProfileRef | null>(null);
   const [chromeProfiles, setChromeProfiles] = useState<ChromeProfileInfo[]>([]);
+  const [hasMultipleBrowsers, setHasMultipleBrowsers] = useState(false);
   const [customIconUrl, setCustomIconUrl] = useState("");
   const [iconPreviewError, setIconPreviewError] = useState(false);
   const [isDraggingIcon, setIsDraggingIcon] = useState(false);
@@ -170,8 +172,11 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
   useEffect(() => {
     if (!desktopMode) return;
     let active = true;
-    listChromeProfiles().then((list) => {
-      if (active) setChromeProfiles(list);
+    getBrowserEnvironment().then((env) => {
+      if (active) {
+        setChromeProfiles(env.profiles);
+        setHasMultipleBrowsers((env.browsers?.length || 0) > 1);
+      }
     }).catch(() => {});
     return () => {
       active = false;
@@ -370,7 +375,7 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
     if (linkChromeProfile.mode === "system") return "system";
     if (linkChromeProfile.mode === "auto") return "inherit";
     const matched = findMatchingLocalChromeProfile(chromeProfiles, linkChromeProfile, userEmail);
-    if (matched) return `dir:${matched.directory}`;
+    if (matched) return `prof:${getChromeProfileKey(matched)}`;
     return "saved-remote";
   }, [linkChromeProfile, chromeProfiles, userEmail]);
 
@@ -383,12 +388,14 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
       setLinkChromeProfile({ mode: "system" });
       return;
     }
-    if (val.startsWith("dir:")) {
-      const dir = val.slice(4);
-      const found = chromeProfiles.find((p) => p.directory === dir);
+    if (val.startsWith("prof:")) {
+      const key = val.slice(5);
+      const found = chromeProfiles.find((p) => getChromeProfileKey(p) === key);
       if (found) {
         setLinkChromeProfile({
           mode: "profile",
+          browserId: found.browserId,
+          browserName: found.browserName,
           directory: found.directory,
           name: found.name,
           email: found.email || undefined,
@@ -763,11 +770,14 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
                   Guardado: {linkChromeProfile.name || linkChromeProfile.email || linkChromeProfile.directory}
                 </option>
               )}
-              {chromeProfiles.map((p) => (
-                <option key={p.directory} value={`dir:${p.directory}`} className="bg-gray-800 text-white">
-                  {formatChromeProfileOptionLabel(p)}
-                </option>
-              ))}
+              {chromeProfiles.map((p) => {
+                const key = getChromeProfileKey(p);
+                return (
+                  <option key={key} value={`prof:${key}`} className="bg-gray-800 text-white">
+                    {formatChromeProfileOptionLabel(p, hasMultipleBrowsers)}
+                  </option>
+                );
+              })}
             </select>
             <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none border-l-4 border-l-transparent border-r-4 border-r-transparent border-t-4 border-t-white/50"></div>
           </div>

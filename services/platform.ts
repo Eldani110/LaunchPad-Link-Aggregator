@@ -83,6 +83,16 @@ export interface ChromeProfileInfo {
   name: string;
   email: string;
   gaiaName?: string;
+  browserId?: string;
+  browserName?: string;
+  isDefaultBrowser?: boolean;
+}
+
+export interface BrowserEnvironmentInfo {
+  defaultBrowserId: string | null;
+  defaultBrowserName: string | null;
+  browsers: { id: string; name: string; isDefaultBrowser: boolean }[];
+  profiles: ChromeProfileInfo[];
 }
 
 export interface OpenExternalOptions {
@@ -95,6 +105,7 @@ export interface DesktopLauncherBridge {
   pickApp: () => Promise<PickLocalAppResult>;
   listInstalled: (forceRefresh?: boolean) => Promise<InstalledAppInfo[]>;
   listChromeProfiles?: () => Promise<ChromeProfileInfo[]>;
+  getBrowserEnv?: () => Promise<BrowserEnvironmentInfo>;
 }
 
 export type DesktopWindowMode = "launcher" | "window";
@@ -114,7 +125,7 @@ export interface DesktopWindowPrefs {
 export interface DesktopWindowBridge {
   getPrefs: () => Promise<DesktopWindowPrefs>;
   updatePrefs: (patch: Partial<DesktopWindowPrefs>) => Promise<DesktopWindowPrefs>;
-  hide: () => Promise<boolean>;
+  hide: (options?: { restorePreviousApp?: boolean }) => Promise<boolean>;
   show: () => Promise<boolean>;
   toggle: () => Promise<boolean>;
   setAutoHidePaused: (paused: boolean) => Promise<number>;
@@ -296,11 +307,38 @@ export const listChromeProfiles = async (): Promise<ChromeProfileInfo[]> => {
   }
 };
 
-export const formatChromeProfileOptionLabel = (profile: ChromeProfileInfo): string => {
-  if (profile.email) {
-    return `${profile.name} — ${profile.email} (${profile.directory})`;
+export const getBrowserEnvironment = async (): Promise<BrowserEnvironmentInfo> => {
+  const launcher = getDesktopLauncher();
+  if (launcher?.getBrowserEnv) {
+    try {
+      return await launcher.getBrowserEnv();
+    } catch {
+      // fall through
+    }
   }
-  return `${profile.name} (${profile.directory})`;
+  const profiles = await listChromeProfiles();
+  return {
+    defaultBrowserId: null,
+    defaultBrowserName: null,
+    browsers: [],
+    profiles,
+  };
+};
+
+export const getChromeProfileKey = (profile: ChromeProfileInfo): string => {
+  return `${profile.browserId || "chrome"}::${profile.directory}`;
+};
+
+export const formatChromeProfileOptionLabel = (
+  profile: ChromeProfileInfo,
+  showBrowserPrefix = false
+): string => {
+  const prefix =
+    showBrowserPrefix && profile.browserName ? `[${profile.browserName}] ` : "";
+  if (profile.email) {
+    return `${prefix}${profile.name} — ${profile.email} (${profile.directory})`;
+  }
+  return `${prefix}${profile.name} (${profile.directory})`;
 };
 
 export const findMatchingLocalChromeProfile = (
@@ -312,30 +350,51 @@ export const findMatchingLocalChromeProfile = (
   if (ref?.mode === "system") return null;
 
   const norm = (v?: string | null) => String(v || "").trim().toLowerCase();
+  const pickBest = (matches: ChromeProfileInfo[], preferredBrowserId?: string) => {
+    if (!matches.length) return null;
+    if (preferredBrowserId) {
+      const exact = matches.find((m) => m.browserId === preferredBrowserId);
+      if (exact) return exact;
+    }
+    return matches[0];
+  };
 
   if (!ref || ref.mode === "auto") {
     const targetEmail = norm(spaceEmail);
     if (!targetEmail) return null;
-    return profiles.find((p) => norm(p.email) === targetEmail) || null;
+    const matches = profiles.filter((p) => norm(p.email) === targetEmail);
+    return pickBest(matches);
   }
 
+  const prefBrowserId = ref.browserId || undefined;
   const refEmail = norm(ref.email);
+  const refName = norm(ref.name);
+
   if (refEmail) {
-    const byEmail = profiles.find((p) => norm(p.email) === refEmail);
-    if (byEmail) return byEmail;
+    const byEmail = profiles.filter((p) => norm(p.email) === refEmail);
+    const match = pickBest(byEmail, prefBrowserId);
+    if (match) return match;
+  }
+
+  if (refName) {
+    const byName = profiles.filter(
+      (p) => norm(p.name) === refName || norm(p.gaiaName) === refName
+    );
+    const match = pickBest(byName, prefBrowserId);
+    if (match) return match;
   }
 
   if (ref.directory) {
-    const byDir = profiles.find((p) => p.directory === ref.directory);
-    if (byDir) return byDir;
-  }
-
-  const refName = norm(ref.name);
-  if (refName) {
-    const byName = profiles.find(
-      (p) => norm(p.name) === refName || norm(p.gaiaName) === refName
-    );
-    if (byName) return byName;
+    const byDir = profiles.filter((p) => {
+      if (p.directory !== ref.directory) return false;
+      if (refEmail && p.email && norm(p.email) !== refEmail) return false;
+      if (refName && p.name && norm(p.name) !== refName && norm(p.gaiaName) !== refName) {
+        return false;
+      }
+      return true;
+    });
+    const match = pickBest(byDir, prefBrowserId);
+    if (match) return match;
   }
 
   return null;
