@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Category, ChromeProfileRef, LinkItem, LinkItemType, TargetOS } from "../types";
 import {
   Trash2,
@@ -76,8 +76,96 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
   const [linkChromeProfile, setLinkChromeProfile] = useState<ChromeProfileRef | null>(null);
   const [chromeProfiles, setChromeProfiles] = useState<ChromeProfileInfo[]>([]);
   const [customIconUrl, setCustomIconUrl] = useState("");
+  const [iconPreviewError, setIconPreviewError] = useState(false);
+  const [isDraggingIcon, setIsDraggingIcon] = useState(false);
+  const [isProcessingIcon, setIsProcessingIcon] = useState(false);
   const [categoryId, setCategoryId] = useState<string>("");
   const [isAiLoading, setIsAiLoading] = useState(false);
+  const iconFileInputRef = useRef<HTMLInputElement>(null);
+
+  const MAX_SVG_BYTES = 16 * 1024;
+  const TARGET_ICON_SIZE = 128;
+
+  const processIconImageFile = async (file: File): Promise<string> => {
+    const isSvg =
+      file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg");
+
+    if (isSvg && file.size <= MAX_SVG_BYTES) {
+      const rawSvg = await file.text();
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("No se pudo leer la imagen seleccionada."));
+        el.src = objectUrl;
+      });
+
+      const canvas = document.createElement("canvas");
+      canvas.width = TARGET_ICON_SIZE;
+      canvas.height = TARGET_ICON_SIZE;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        throw new Error("No se pudo procesar la imagen.");
+      }
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.clearRect(0, 0, TARGET_ICON_SIZE, TARGET_ICON_SIZE);
+
+      const scale = Math.min(
+        TARGET_ICON_SIZE / (img.naturalWidth || TARGET_ICON_SIZE),
+        TARGET_ICON_SIZE / (img.naturalHeight || TARGET_ICON_SIZE)
+      );
+      const drawW = Math.round((img.naturalWidth || TARGET_ICON_SIZE) * scale);
+      const drawH = Math.round((img.naturalHeight || TARGET_ICON_SIZE) * scale);
+      const drawX = Math.round((TARGET_ICON_SIZE - drawW) / 2);
+      const drawY = Math.round((TARGET_ICON_SIZE - drawH) / 2);
+
+      ctx.drawImage(img, drawX, drawY, drawW, drawH);
+
+      const pngDataUrl = canvas.toDataURL("image/png");
+      if (pngDataUrl.length <= 48_000) {
+        return pngDataUrl;
+      }
+      const webpDataUrl = canvas.toDataURL("image/webp", 0.9);
+      return webpDataUrl.startsWith("data:image/webp") ? webpDataUrl : pngDataUrl;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
+
+  const handleIconFileSelected = async (file: File | null | undefined) => {
+    if (!file) return;
+    const isLikelyImage =
+      file.type.startsWith("image/") ||
+      /\.(png|jpe?g|webp|gif|svg|ico|bmp|avif)$/i.test(file.name);
+    if (!isLikelyImage) {
+      toast.error("Selecciona un archivo de imagen válido (PNG, JPG, WebP, SVG o ICO).");
+      return;
+    }
+
+    setIsProcessingIcon(true);
+    try {
+      const dataUrl = await processIconImageFile(file);
+      setCustomIconUrl(dataUrl);
+      setIconPreviewError(false);
+      toast.success("Ícono cargado");
+    } catch (err: any) {
+      toast.error(err?.message || "No se pudo cargar la imagen del ícono.");
+    } finally {
+      setIsProcessingIcon(false);
+    }
+  };
+
+  const handleIconInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    void handleIconFileSelected(file);
+  };
 
   useEffect(() => {
     if (!desktopMode) return;
@@ -237,6 +325,12 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
       : url
       ? `https://www.google.com/s2/favicons?domain=${url}&sz=64`
       : "");
+
+  useEffect(() => {
+    setIconPreviewError(false);
+  }, [previewIconUrl]);
+
+  const hasUploadedDataIcon = customIconUrl.startsWith("data:image/");
 
   // Generate hierarchical options for the dropdown
   const categoryOptions = useMemo(() => {
@@ -486,24 +580,50 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
       {/* Icon Preview & URL/Path Row */}
       <div className="flex gap-4">
         <div className="shrink-0">
-          <div className="w-16 h-16 rounded-xl bg-white/10 border border-white/10 flex items-center justify-center overflow-hidden">
-            {previewIconUrl ? (
+          <button
+            type="button"
+            onClick={() => iconFileInputRef.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingIcon(true);
+            }}
+            onDragLeave={() => setIsDraggingIcon(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingIcon(false);
+              const droppedFile = e.dataTransfer.files?.[0];
+              void handleIconFileSelected(droppedFile);
+            }}
+            title="Haz clic o arrastra una imagen para cambiar el ícono"
+            className={`group relative w-16 h-16 rounded-xl border flex items-center justify-center overflow-hidden transition-all cursor-pointer ${
+              isDraggingIcon
+                ? "bg-blue-500/20 border-blue-400 scale-105"
+                : "bg-white/10 border-white/10 hover:border-blue-400/60"
+            }`}
+          >
+            {isProcessingIcon ? (
+              <Loader2 size={20} className="text-blue-300 animate-spin" />
+            ) : previewIconUrl && !iconPreviewError ? (
               <img
                 src={previewIconUrl}
                 alt="Preview"
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  e.currentTarget.style.display = "none";
-                }}
+                className={`w-full h-full ${
+                  itemType === "app" && customIconUrl ? "object-contain p-1.5" : "object-cover"
+                }`}
+                onError={() => setIconPreviewError(true)}
               />
             ) : itemType === "app" ? (
               <AppWindow className="text-blue-300/70" />
             ) : (
               <ImageIcon className="text-white/30" />
             )}
-          </div>
-          <p className="text-[10px] text-center mt-1 text-white/40 uppercase">
-            Vista Previa
+            <span className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-white">
+              <Upload size={14} />
+              <span>Cambiar</span>
+            </span>
+          </button>
+          <p className="text-[10px] text-center mt-1 text-white/45">
+            Clic o arrastra
           </p>
         </div>
 
@@ -655,23 +775,64 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
       )}
 
       <div className="space-y-2">
-        <label className="text-xs font-medium text-gray-400 uppercase flex justify-between">
+        <label className="text-xs font-medium text-gray-400 uppercase flex justify-between items-center">
           <span>Icono Personalizado (Opcional)</span>
-          <span className="text-[10px] text-white/30 lowercase font-normal">
-            {itemType === "app" ? "se extrae automáticamente al elegir app" : "dejar vacío para usar automático"}
+          <span className="text-[10px] text-white/40 normal-case font-normal">
+            {hasUploadedDataIcon
+              ? "✓ Imagen personalizada lista"
+              : itemType === "app"
+              ? "sube una imagen o pega una URL"
+              : "sube una imagen o deja vacío para automático"}
           </span>
         </label>
-        <div className="relative">
-          <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-            <ImageIcon size={16} />
+        <input
+          ref={iconFileInputRef}
+          type="file"
+          accept="image/*,.png,.jpg,.jpeg,.webp,.svg,.ico"
+          onChange={handleIconInputChange}
+          className="hidden"
+        />
+        <div className="flex gap-2">
+          <div className="relative flex-1 min-w-0">
+            <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
+              <ImageIcon size={16} />
+            </div>
+            <input
+              type="text"
+              value={hasUploadedDataIcon ? "" : customIconUrl}
+              onChange={(e) => setCustomIconUrl(e.target.value)}
+              placeholder={
+                hasUploadedDataIcon
+                  ? "Imagen subida (pega una URL para reemplazar)"
+                  : "https://... o sube una imagen"
+              }
+              className="w-full bg-black/20 border border-white/10 rounded-lg pl-10 pr-8 py-2.5 text-white placeholder-white/35 focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all text-sm"
+            />
+            {customIconUrl && (
+              <button
+                type="button"
+                onClick={() => setCustomIconUrl("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-white/40 hover:text-white hover:bg-white/10 transition-colors"
+                title="Quitar ícono personalizado"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
-          <input
-            type="text"
-            value={customIconUrl}
-            onChange={(e) => setCustomIconUrl(e.target.value)}
-            placeholder="https://... o icono detectado automáticamente"
-            className="w-full bg-black/20 border border-white/10 rounded-lg pl-10 pr-4 py-2.5 text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all text-sm"
-          />
+          <button
+            type="button"
+            onClick={() => iconFileInputRef.current?.click()}
+            disabled={isProcessingIcon}
+            className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 disabled:opacity-50 border border-white/15 text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 shrink-0"
+            title="Subir imagen desde tu equipo"
+          >
+            {isProcessingIcon ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Upload size={14} />
+            )}
+            <span>Subir</span>
+          </button>
         </div>
       </div>
 
