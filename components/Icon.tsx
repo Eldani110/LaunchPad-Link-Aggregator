@@ -2,7 +2,7 @@
 import React from "react";
 import { Folder, X, Pencil, Monitor } from "lucide-react";
 import { IconSize, LinkItemType } from "../types";
-import { getLocalAppFallbackIcon } from "../services/platform";
+import { getFaviconUrl, getLocalAppFallbackIcon } from "../services/platform";
 
 interface IconProps {
   title: string;
@@ -35,14 +35,10 @@ export const Icon: React.FC<IconProps> = ({
 }) => {
   const isLocalApp = !isFolder && itemType === 'app';
 
-  // Helper to get favicon
-  const getFavicon = (u: string) =>
-    `https://www.google.com/s2/favicons?domain=${u}&sz=128`;
-  
-  // Determine display URL: Custom > Local App SVG fallback > Google Favicon
+  // Determine display URL: Custom > Local App SVG fallback > Cached Favicon
   const displayIconUrl =
     customIconUrl ||
-    (isLocalApp ? getLocalAppFallbackIcon(title) : url ? getFavicon(url) : "");
+    (isLocalApp ? getLocalAppFallbackIcon(title) : url ? getFaviconUrl(url, 128) : "");
 
   // Size Configuration Maps
   const containerSizeClasses = {

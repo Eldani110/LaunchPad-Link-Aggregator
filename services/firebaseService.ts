@@ -6,6 +6,7 @@ import {
 } from "firebase/auth";
 import {
   doc,
+  enableNetwork,
   onSnapshot,
   setDoc,
   Unsubscribe,
@@ -76,9 +77,25 @@ export const saveUserData = async (
   await setDoc(docRef, sanitizeForFirestore(data), { merge: true });
 };
 
+export interface SnapshotMeta {
+  hasPendingWrites: boolean;
+  fromCache: boolean;
+}
+
+export const ensureSlotNetworkOnline = async (
+  slotId: string = DEFAULT_SLOT_ID
+): Promise<void> => {
+  try {
+    const { db } = getSlotFirebase(slotId);
+    await enableNetwork(db);
+  } catch {
+    // Non-fatal: Firestore retries automatically when connectivity stabilizes
+  }
+};
+
 export const subscribeToUserData = (
   uid: string,
-  onData: (data: BackupData | null, hasPendingWrites: boolean) => void,
+  onData: (data: BackupData | null, meta: SnapshotMeta) => void,
   onError: (error: Error) => void,
   slotId: string = DEFAULT_SLOT_ID
 ): Unsubscribe => {
@@ -86,12 +103,16 @@ export const subscribeToUserData = (
   const docRef = doc(db, COLLECTION_NAME, uid);
   return onSnapshot(
     docRef,
+    { includeMetadataChanges: true },
     (snap) => {
-      const hasPendingWrites = snap.metadata.hasPendingWrites;
+      const meta: SnapshotMeta = {
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+        fromCache: snap.metadata.fromCache,
+      };
       if (!snap.exists()) {
-        onData(null, hasPendingWrites);
+        onData(null, meta);
       } else {
-        onData(snap.data() as BackupData, hasPendingWrites);
+        onData(snap.data() as BackupData, meta);
       }
     },
     onError

@@ -21,11 +21,15 @@ import {
   DesktopWindowPrefs,
   getDesktopUpdater,
   getDesktopWindow,
+  getFaviconUrl,
   getLocalAppFallbackIcon,
   isDesktopApp,
   isLinkVisibleOnCurrentPlatform,
+  isMacPlatform,
   launchDesktopApp,
   openExternalLink,
+  readCachedDesktopPrefs,
+  writeCachedDesktopPrefs,
 } from "../services/platform";
 import {
   DndContext,
@@ -95,7 +99,9 @@ export const Home = () => {
   // Desktop version, floating launcher prefs & update status (only active in Electron desktop app)
   const desktopMode = isDesktopApp();
   const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdateState | null>(null);
-  const [desktopPrefs, setDesktopPrefs] = useState<DesktopWindowPrefs | null>(null);
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopWindowPrefs | null>(() =>
+    readCachedDesktopPrefs()
+  );
 
   useEffect(() => {
     if (!desktopMode) return;
@@ -120,14 +126,23 @@ export const Home = () => {
     if (!winBridge) return;
     let active = true;
     winBridge.getPrefs().then((p) => {
+      writeCachedDesktopPrefs(p);
       if (active) setDesktopPrefs(p);
     }).catch(() => {});
     const unsub = winBridge.onPrefsChange((p) => {
+      writeCachedDesktopPrefs(p);
       if (active) setDesktopPrefs(p);
+    });
+    const unsubSettings = winBridge.onOpenSettings?.((tab) => {
+      if (active) {
+        setSettingsInitialTab(tab || "desktop");
+        setIsSettingsModalOpen(true);
+      }
     });
     return () => {
       active = false;
       unsub();
+      unsubSettings?.();
     };
   }, [desktopMode]);
 
@@ -183,20 +198,48 @@ export const Home = () => {
     };
   }, [desktopMode, hasAnyModalOpen]);
 
-  // ESC Key Handler for Navigation (normal window / web mode; FloatingLauncherView handles its own ESC)
+  // Keyboard shortcuts for Normal Window / Web mode (FloatingLauncherView handles its own shortcuts)
   useEffect(() => {
-    if (isLauncherMode) return;
+    if (isLauncherMode || hasAnyModalOpen) return;
+    const isMac = isMacPlatform();
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && activeFolderId) {
-        // Go up one level
-        const currentCat = categories.find(c => c.id === activeFolderId);
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      const primaryMod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const lowerKey = e.key.toLowerCase();
+
+      if (primaryMod && !e.altKey && !e.shiftKey && (e.key === "," || e.code === "Comma")) {
+        e.preventDefault();
+        openSettingsTab(desktopMode ? "desktop" : "general");
+        return;
+      }
+      if (!isEditable && primaryMod && !e.altKey && !e.shiftKey && lowerKey === "n") {
+        e.preventDefault();
+        setEditingLink(null);
+        setIsLinkModalOpen(true);
+        return;
+      }
+      if (!isEditable && primaryMod && !e.altKey && e.shiftKey && lowerKey === "n") {
+        e.preventDefault();
+        setNewFolderParentId(activeFolderId);
+        setIsNewFolderModalOpen(true);
+        return;
+      }
+      if (e.key === "Escape" && activeFolderId) {
+        const currentCat = categories.find((c) => c.id === activeFolderId);
         setActiveFolderId(currentCat?.parentId || null);
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeFolderId, categories, isLauncherMode]);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [activeFolderId, categories, isLauncherMode, hasAnyModalOpen, desktopMode]);
 
   // DnD Sensors
   const sensors = useSensors(
@@ -432,7 +475,7 @@ export const Home = () => {
   const getIconUrl = (link: LinkItem) => {
      if (link.customIconUrl) return link.customIconUrl;
      if (link.itemType === "app") return getLocalAppFallbackIcon(link.title);
-     return `https://www.google.com/s2/favicons?domain=${link.url}&sz=128`;
+     return getFaviconUrl(link.url, 128);
   };
 
   const getDragOverlayItem = () => {
@@ -467,7 +510,7 @@ export const Home = () => {
           l.customIconUrl ||
             (l.itemType === "app"
               ? getLocalAppFallbackIcon(l.title)
-              : `https://www.google.com/s2/favicons?domain=${l.url}&sz=128`)
+              : getFaviconUrl(l.url, 128))
         );
         previewMap.set(l.categoryId, previews);
       }

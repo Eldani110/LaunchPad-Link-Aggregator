@@ -23,10 +23,11 @@ import {
   DesktopUpdateState,
   DesktopWindowPrefs,
   formatShortcutLabel,
-  getDesktopPlatform,
   getDesktopWindow,
+  getFaviconUrl,
   getLocalAppFallbackIcon,
   isLinkVisibleOnCurrentPlatform,
+  isMacPlatform,
 } from "../services/platform";
 
 interface FloatingLauncherViewProps {
@@ -80,8 +81,7 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
   const wheelAccumRef = useRef(0);
   const lastWheelSwitchRef = useRef(0);
 
-  const platform = getDesktopPlatform();
-  const isMac = platform === "darwin";
+  const isMac = isMacPlatform();
   const hasNativeBlur = Boolean(desktopPrefs.hasNativeBlur);
   const glassOpacity =
     typeof desktopPrefs.glassOpacity === "number"
@@ -225,7 +225,7 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
           l.customIconUrl ||
             (l.itemType === "app"
               ? getLocalAppFallbackIcon(l.title)
-              : `https://www.google.com/s2/favicons?domain=${l.url}&sz=128`)
+              : getFaviconUrl(l.url, 128))
         );
         previewMap.set(l.categoryId, previews);
       }
@@ -271,13 +271,23 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     );
   }, [platformVisibleLinks, normalizedQuery, activeFolderId]);
 
-  // Keyboard navigation: Esc clears search -> goes up folder -> hides launcher; Enter launches #1 match; Alt+1..9 switches spaces
+  // Keyboard navigation adapted natively for macOS (⌘/⌃) and Windows/Linux (Ctrl/Alt)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (hasModalOpen || isAddAccountOpen) return;
 
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        const digit = Number(e.key);
+      const primaryMod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const lowerKey = e.key.toLowerCase();
+
+      // Switch spaces directly: ⌘1..9 on macOS (also Option+1..9 via e.code), Alt+1..9 on Win/Linux
+      const isSpaceDigitCombo = isMac
+        ? ((e.metaKey && !e.ctrlKey && !e.altKey) || (e.altKey && !e.metaKey && !e.ctrlKey)) &&
+          !e.shiftKey
+        : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+
+      if (isSpaceDigitCombo) {
+        const digitMatch = /^Digit([1-9])$/.exec(e.code);
+        const digit = digitMatch ? Number(digitMatch[1]) : Number(e.key);
         if (digit >= 1 && digit <= 9 && digit <= accounts.length) {
           e.preventDefault();
           const target = accounts[digit - 1];
@@ -287,6 +297,72 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
           }
           return;
         }
+      }
+
+      // Cycle spaces: Ctrl+Tab / Ctrl+Shift+Tab (and ⌘[ / ⌘] on macOS)
+      if (accounts.length > 1) {
+        const cycleDir =
+          e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab"
+            ? e.shiftKey
+              ? -1
+              : 1
+            : isMac && primaryMod && !e.altKey && !e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight")
+            ? e.code === "BracketLeft"
+              ? -1
+              : 1
+            : 0;
+        if (cycleDir !== 0) {
+          e.preventDefault();
+          const currentIdx = accounts.findIndex((a) => a.slotId === activeSlotId);
+          if (currentIdx !== -1) {
+            const nextIdx = (currentIdx + cycleDir + accounts.length) % accounts.length;
+            const target = accounts[nextIdx];
+            if (target && target.slotId !== activeSlotId) {
+              void switchAccount(target.slotId);
+              setActiveFolderId(null);
+            }
+          }
+          return;
+        }
+      }
+
+      // Focus search bar: ⌘K / ⌘F (macOS) or Ctrl+K / Ctrl+F (Win/Linux)
+      if (primaryMod && !e.altKey && !e.shiftKey && (lowerKey === "k" || lowerKey === "f")) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      // Open Settings: ⌘, (macOS) or Ctrl+, (Win/Linux)
+      if (primaryMod && !e.altKey && !e.shiftKey && (e.key === "," || e.code === "Comma")) {
+        e.preventDefault();
+        setMenuOpen(false);
+        onOpenSettings("desktop");
+        return;
+      }
+
+      // New Link/App: ⌘N (macOS) or Ctrl+N (Win/Linux)
+      if (primaryMod && !e.altKey && !e.shiftKey && lowerKey === "n") {
+        e.preventDefault();
+        setMenuOpen(false);
+        onAddLinkClick();
+        return;
+      }
+
+      // New Folder: ⌘⇧N (macOS) or Ctrl+Shift+N (Win/Linux)
+      if (primaryMod && !e.altKey && e.shiftKey && lowerKey === "n") {
+        e.preventDefault();
+        setMenuOpen(false);
+        onAddFolderClick();
+        return;
+      }
+
+      // Hide launcher on ⌘W (macOS)
+      if (isMac && primaryMod && !e.altKey && !e.shiftKey && lowerKey === "w") {
+        e.preventDefault();
+        void getDesktopWindow()?.hide();
+        return;
       }
 
       if (e.key === "Escape") {
@@ -320,6 +396,7 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
+    isMac,
     hasModalOpen,
     isAddAccountOpen,
     menuOpen,
@@ -333,6 +410,9 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     displayedLinks,
     displayedCategories,
     onLinkClick,
+    onAddLinkClick,
+    onAddFolderClick,
+    onOpenSettings,
     setActiveFolderId,
   ]);
 
@@ -558,7 +638,7 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
                       setActiveFolderId(null);
                     }
                   }}
-                  title={`${label} — ${acc.email} (Alt+${idx + 1} · Scroll para cambiar)`}
+                  title={`${label} — ${acc.email} (${isMac ? `⌘${idx + 1}` : `Alt+${idx + 1}`} · Scroll para cambiar)`}
                   className={`flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-xs font-medium transition-all shrink-0 cursor-pointer ${
                     isActive
                       ? "bg-white/25 text-white ring-1 ring-white/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_2px_10px_rgba(0,0,0,0.22)]"

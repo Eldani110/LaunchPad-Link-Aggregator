@@ -21,6 +21,14 @@ import {
 } from "../types";
 import { DEFAULT_SLOT_ID } from "../services/firebase";
 import * as firebaseService from "../services/firebaseService";
+import { getDesktopWindow } from "../services/platform";
+import {
+  deleteCachedWorkspace,
+  readAllCachedWorkspaces,
+  readCachedWorkspace,
+  readHotWorkspaceSync,
+  saveCachedWorkspace,
+} from "../services/workspaceCache";
 import { toast } from "sonner";
 
 export interface AddAccountResult {
@@ -198,38 +206,109 @@ const mapAuthError = (e: any): string => {
   }
 };
 
+const resolveInitialBootState = () => {
+  const storedTabs = readStoredAccounts();
+  let storedActive: string | null = null;
+  try {
+    storedActive = localStorage.getItem(STORAGE_ACTIVE_SLOT_KEY);
+  } catch {
+    storedActive = null;
+  }
+
+  const preferredSlot =
+    storedTabs.length > 0
+      ? storedActive && storedTabs.some((t) => t.slotId === storedActive)
+        ? storedActive
+        : storedTabs[0].slotId
+      : null;
+
+  const hotCached = preferredSlot ? readHotWorkspaceSync(preferredSlot) : null;
+  const workspace: WorkspaceSnapshot = hotCached
+    ? {
+        links: hotCached.links,
+        categories: hotCached.categories,
+        appTitle: hotCached.appTitle || "LaunchPad",
+        backgroundImage: hotCached.backgroundImage || DEFAULT_BG,
+        logoImage: hotCached.logoImage || DEFAULT_LOGO,
+        iconSize: hotCached.iconSize || "medium",
+        layoutMode: hotCached.layoutMode || "grid",
+        chromeProfile: hotCached.chromeProfile ?? null,
+      }
+    : createDefaultWorkspace();
+
+  return {
+    storedTabs,
+    preferredSlot,
+    hotCached,
+    workspace,
+    instantReady: Boolean(preferredSlot && hotCached),
+  };
+};
+
 export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [links, setLinks] = useState<LinkItem[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [appTitle, setAppTitle] = useState("LaunchPad");
-  const [backgroundImage, setBackgroundImage] = useState(DEFAULT_BG);
-  const [logoImage, setLogoImage] = useState(DEFAULT_LOGO);
-  const [iconSize, setIconSize] = useState<IconSize>("medium");
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>("grid");
-  const [chromeProfile, setChromeProfile] = useState<ChromeProfileRef | null>(null);
+  const initialBootRef = useRef<ReturnType<typeof resolveInitialBootState> | null>(null);
+  if (!initialBootRef.current) {
+    initialBootRef.current = resolveInitialBootState();
+  }
+  const initialBoot = initialBootRef.current;
+
+  const [links, setLinks] = useState<LinkItem[]>(initialBoot.workspace.links);
+  const [categories, setCategories] = useState<Category[]>(initialBoot.workspace.categories);
+  const [appTitle, setAppTitle] = useState(initialBoot.workspace.appTitle);
+  const [backgroundImage, setBackgroundImage] = useState(initialBoot.workspace.backgroundImage);
+  const [logoImage, setLogoImage] = useState(initialBoot.workspace.logoImage);
+  const [iconSize, setIconSize] = useState<IconSize>(initialBoot.workspace.iconSize);
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(initialBoot.workspace.layoutMode);
+  const [chromeProfile, setChromeProfile] = useState<ChromeProfileRef | null>(
+    initialBoot.workspace.chromeProfile
+  );
 
   // Multi-account & Firebase Cloud State
-  const [accounts, setAccounts] = useState<AccountTab[]>([]);
-  const [activeSlotId, setActiveSlotId] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<AccountTab[]>(
+    initialBoot.instantReady ? initialBoot.storedTabs : []
+  );
+  const [activeSlotId, setActiveSlotId] = useState<string | null>(
+    initialBoot.instantReady ? initialBoot.preferredSlot : null
+  );
   const [isSwitchingAccount, setIsSwitchingAccount] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncTime, setLastSyncTime] = useState<number | null>(null);
+  const [lastSyncTime, setLastSyncTime] = useState<number | null>(
+    initialBoot.hotCached?.lastSyncTime ?? null
+  );
   const [error, setError] = useState<string | null>(null);
-  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [isAuthReady, setIsAuthReady] = useState(initialBoot.instantReady);
 
   // Refs for optimized single-listener sync & instant switching
-  const accountsRef = useRef<AccountTab[]>([]);
-  const activeSlotIdRef = useRef<string | null>(null);
+  const accountsRef = useRef<AccountTab[]>(
+    initialBoot.instantReady ? initialBoot.storedTabs : []
+  );
+  const activeSlotIdRef = useRef<string | null>(
+    initialBoot.instantReady ? initialBoot.preferredSlot : null
+  );
   const activeUidRef = useRef<string | null>(null);
   const unsubscribeFirestoreRef = useRef<(() => void) | null>(null);
   const activationSeqRef = useRef(0);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSaveRef = useRef<{ slotId: string; uid: string } | null>(null);
-  const accountCacheRef = useRef<Map<string, CachedAccountState>>(new Map());
-  const prevDataRef = useRef<string>(serializeWorkspace(createDefaultWorkspace()));
-  const localLastUpdatedRef = useRef<number>(0);
+  const pendingPreAuthEditRef = useRef<string | null>(null);
+  const accountCacheRef = useRef<Map<string, CachedAccountState>>(
+    initialBoot.preferredSlot && initialBoot.hotCached
+      ? new Map([
+          [
+            initialBoot.preferredSlot,
+            {
+              ...initialBoot.workspace,
+              lastUpdated: initialBoot.hotCached.lastUpdated || 0,
+              lastSyncTime: initialBoot.hotCached.lastSyncTime ?? null,
+            },
+          ],
+        ])
+      : new Map()
+  );
+  const prevDataRef = useRef<string>(serializeWorkspace(initialBoot.workspace));
+  const localLastUpdatedRef = useRef<number>(initialBoot.hotCached?.lastUpdated || 0);
 
-  const latestDataRef = useRef<WorkspaceSnapshot>(createDefaultWorkspace());
+  const latestDataRef = useRef<WorkspaceSnapshot>(initialBoot.workspace);
   latestDataRef.current = {
     links,
     categories,
@@ -242,6 +321,32 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   accountsRef.current = accounts;
+
+  const persistSlotCache = useCallback(
+    (
+      slotId: string,
+      snapshot: WorkspaceSnapshot,
+      lastUpdated: number,
+      syncTime: number | null
+    ) => {
+      accountCacheRef.current.set(slotId, {
+        ...snapshot,
+        lastUpdated,
+        lastSyncTime: syncTime,
+      });
+      void saveCachedWorkspace(
+        {
+          slotId,
+          ...snapshot,
+          lastUpdated,
+          lastSyncTime: syncTime,
+          cachedAt: Date.now(),
+        },
+        { mirrorToHotStorage: slotId === activeSlotIdRef.current }
+      );
+    },
+    []
+  );
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.slotId === activeSlotId) ?? null,
@@ -291,12 +396,8 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const timestamp = localLastUpdatedRef.current || Date.now();
       localLastUpdatedRef.current = timestamp;
 
-      // Keep in-memory cache up to date immediately
-      accountCacheRef.current.set(slotId, {
-        ...snapshot,
-        lastUpdated: timestamp,
-        lastSyncTime: timestamp,
-      });
+      // Keep in-memory & disk cache up to date immediately
+      persistSlotCache(slotId, snapshot, timestamp, timestamp);
 
       if (activeSlotIdRef.current === slotId) {
         setIsSyncing(true);
@@ -336,7 +437,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     },
-    []
+    [persistSlotCache]
   );
 
   const flushPendingSave = useCallback(async () => {
@@ -353,15 +454,17 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const triggerAutoSave = useCallback(() => {
     const slotId = activeSlotIdRef.current;
-    const uid = activeUidRef.current;
-    if (!slotId || !uid) return;
+    if (!slotId) return;
 
-    // Update cache immediately on local edit so switching tabs feels 100% live
-    accountCacheRef.current.set(slotId, {
-      ...latestDataRef.current,
-      lastUpdated: localLastUpdatedRef.current,
-      lastSyncTime,
-    });
+    // Update memory + local disk cache immediately on edit so restarts/tab switches never lose data
+    persistSlotCache(slotId, latestDataRef.current, localLastUpdatedRef.current, lastSyncTime);
+
+    const uid = activeUidRef.current;
+    if (!uid) {
+      // User edited during the tiny window before Firebase Auth verified; flush once auth completes
+      pendingPreAuthEditRef.current = slotId;
+      return;
+    }
 
     pendingSaveRef.current = { slotId, uid };
     if (saveTimeoutRef.current) {
@@ -375,7 +478,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         performSaveToCloud(target.slotId, target.uid);
       }
     }, 800);
-  }, [lastSyncTime, performSaveToCloud]);
+  }, [lastSyncTime, performSaveToCloud, persistSlotCache]);
 
   const detachFirestoreListener = useCallback(() => {
     if (unsubscribeFirestoreRef.current) {
@@ -386,8 +489,8 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   /**
    * Activates a single account slot: detaches any previous Firestore listener,
-   * hydrates instantly from memory cache if available, verifies Auth, and
-   * subscribes to the active account's Firestore document.
+   * hydrates instantly from memory or IndexedDB disk cache if available, verifies Auth,
+   * and subscribes to the active account's Firestore document without wiping visible data.
    */
   const activateSlot = useCallback(
     async (
@@ -397,14 +500,10 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const seq = ++activationSeqRef.current;
 
       if (!opts?.skipFlush) {
-        // Persist current tab's latest state in memory cache and flush pending writes
+        // Persist current tab's latest state in memory + disk cache and flush pending writes
         const prevSlot = activeSlotIdRef.current;
         if (prevSlot && prevSlot !== slotId) {
-          accountCacheRef.current.set(prevSlot, {
-            ...latestDataRef.current,
-            lastUpdated: localLastUpdatedRef.current,
-            lastSyncTime,
-          });
+          persistSlotCache(prevSlot, latestDataRef.current, localLastUpdatedRef.current, lastSyncTime);
         }
         await flushPendingSave();
         if (seq !== activationSeqRef.current) return false;
@@ -413,25 +512,60 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       detachFirestoreListener();
       setError(null);
 
-      // Hydrate immediately from memory cache (0ms switch) or clean defaults to avoid data bleed
-      const cached = accountCacheRef.current.get(slotId);
+      // Hydrate immediately from memory cache (0ms) or IndexedDB disk cache (~5ms) before touching network
+      let cached = accountCacheRef.current.get(slotId);
+      if (!cached) {
+        const diskCached = await readCachedWorkspace(slotId);
+        if (seq !== activationSeqRef.current) return false;
+        if (diskCached) {
+          cached = {
+            links: diskCached.links,
+            categories: diskCached.categories,
+            appTitle: diskCached.appTitle || "LaunchPad",
+            backgroundImage: diskCached.backgroundImage || DEFAULT_BG,
+            logoImage: diskCached.logoImage || DEFAULT_LOGO,
+            iconSize: diskCached.iconSize || "medium",
+            layoutMode: diskCached.layoutMode || "grid",
+            chromeProfile: diskCached.chromeProfile ?? null,
+            lastUpdated: diskCached.lastUpdated || 0,
+            lastSyncTime: diskCached.lastSyncTime ?? null,
+          };
+          accountCacheRef.current.set(slotId, cached);
+        }
+      }
+
       const tabMeta = accountsRef.current.find((a) => a.slotId === slotId);
+      const hadCachedData = Boolean(cached);
 
       if (cached) {
-        applyWorkspaceSnapshot(
+        const cachedSnapshot: WorkspaceSnapshot = {
+          links: cached.links,
+          categories: cached.categories,
+          appTitle: cached.appTitle,
+          backgroundImage: cached.backgroundImage,
+          logoImage: cached.logoImage,
+          iconSize: cached.iconSize,
+          layoutMode: cached.layoutMode,
+          chromeProfile: cached.chromeProfile ?? null,
+        };
+        const alreadyDisplayed =
+          activeSlotIdRef.current === slotId &&
+          serializeWorkspace(cachedSnapshot) === prevDataRef.current;
+        if (!alreadyDisplayed) {
+          applyWorkspaceSnapshot(cachedSnapshot, cached.lastUpdated, cached.lastSyncTime);
+        }
+        // Keep hot localStorage mirror synced with the newly active slot for next instant boot
+        void saveCachedWorkspace(
           {
-            links: cached.links,
-            categories: cached.categories,
-            appTitle: cached.appTitle,
-            backgroundImage: cached.backgroundImage,
-            logoImage: cached.logoImage,
-            iconSize: cached.iconSize,
-            layoutMode: cached.layoutMode,
-            chromeProfile: cached.chromeProfile ?? null,
+            slotId,
+            ...cachedSnapshot,
+            lastUpdated: cached.lastUpdated,
+            lastSyncTime: cached.lastSyncTime,
+            cachedAt: Date.now(),
           },
-          cached.lastUpdated,
-          cached.lastSyncTime
+          { mirrorToHotStorage: true }
         );
+        setIsSwitchingAccount(false);
       } else {
         const clean = createDefaultWorkspace();
         if (tabMeta?.appTitle) clean.appTitle = tabMeta.appTitle;
@@ -460,98 +594,112 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       activeUidRef.current = uid;
+
+      // If user edited locally while Auth was still verifying on instant boot, push it now
+      if (pendingPreAuthEditRef.current === slotId) {
+        pendingPreAuthEditRef.current = null;
+        void performSaveToCloud(slotId, uid, { ...latestDataRef.current });
+      }
+
       setIsSyncing(true);
 
-      let isFirstSnapshot = true;
+      let hasReceivedServerSnapshot = false;
+      let hasInitializedNewDoc = false;
 
       unsubscribeFirestoreRef.current = firebaseService.subscribeToUserData(
         uid,
-        async (data, hasPendingWrites) => {
+        async (data, meta) => {
           if (seq !== activationSeqRef.current || activeSlotIdRef.current !== slotId) return;
 
-          if (isFirstSnapshot) {
-            isFirstSnapshot = false;
+          // Ignore our own optimistic writes echoing back once we've initialized
+          if (meta.hasPendingWrites && (hasReceivedServerSnapshot || hadCachedData)) {
+            return;
+          }
 
-            if (data) {
-              const cloudLastUpdated = data.lastUpdated || Date.now();
-              const nextWorkspace: WorkspaceSnapshot = {
-                links: data.links || [],
-                categories: data.categories || [],
-                appTitle: data.appTitle || "LaunchPad",
-                backgroundImage: data.backgroundImage || DEFAULT_BG,
-                logoImage: data.logoImage || DEFAULT_LOGO,
-                iconSize: data.iconSize || "medium",
-                layoutMode: data.layoutMode || "grid",
-                chromeProfile: data.chromeProfile ?? null,
-              };
+          if (data) {
+            const cloudLastUpdated = data.lastUpdated || Date.now();
+            const nextWorkspace: WorkspaceSnapshot = {
+              links: data.links || [],
+              categories: data.categories || [],
+              appTitle: data.appTitle || "LaunchPad",
+              backgroundImage: data.backgroundImage || DEFAULT_BG,
+              logoImage: data.logoImage || DEFAULT_LOGO,
+              iconSize: data.iconSize || "medium",
+              layoutMode: data.layoutMode || "grid",
+              chromeProfile: data.chromeProfile ?? null,
+            };
 
-              applyWorkspaceSnapshot(nextWorkspace, cloudLastUpdated, cloudLastUpdated);
-              accountCacheRef.current.set(slotId, {
-                ...nextWorkspace,
-                lastUpdated: cloudLastUpdated,
-                lastSyncTime: cloudLastUpdated,
-              });
+            const shouldApply =
+              !hasReceivedServerSnapshot
+                ? !meta.fromCache || !hadCachedData || cloudLastUpdated >= localLastUpdatedRef.current
+                : cloudLastUpdated > localLastUpdatedRef.current;
 
-              // Sync tab bar label/logo if changed
-              updateAccountsState((prev) =>
-                prev.map((tab) =>
-                  tab.slotId === slotId
-                    ? {
-                        ...tab,
-                        uid: uid!,
-                        email: email || tab.email,
-                        appTitle: nextWorkspace.appTitle,
-                        logoImage: nextWorkspace.logoImage,
-                      }
-                    : tab
-                )
-              );
-            } else {
-              // Brand-new user document: initialize with clean defaults (never another account's data)
-              const clean = createDefaultWorkspace();
-              applyWorkspaceSnapshot(clean, Date.now(), null);
-              await performSaveToCloud(slotId, uid!, clean);
+            if (shouldApply) {
+              const serializedNext = serializeWorkspace(nextWorkspace);
+              if (serializedNext !== prevDataRef.current) {
+                applyWorkspaceSnapshot(nextWorkspace, cloudLastUpdated, cloudLastUpdated);
+              } else {
+                localLastUpdatedRef.current = Math.max(localLastUpdatedRef.current, cloudLastUpdated);
+                setLastSyncTime(cloudLastUpdated);
+              }
+
+              persistSlotCache(slotId, nextWorkspace, cloudLastUpdated, cloudLastUpdated);
+
+              // Only update account tab metadata if something actually changed
+              const currentTab = accountsRef.current.find((t) => t.slotId === slotId);
+              const nextEmail = email || currentTab?.email || "";
+              if (
+                currentTab &&
+                (currentTab.uid !== uid ||
+                  currentTab.email !== nextEmail ||
+                  currentTab.appTitle !== nextWorkspace.appTitle ||
+                  currentTab.logoImage !== nextWorkspace.logoImage)
+              ) {
+                updateAccountsState((prev) =>
+                  prev.map((tab) =>
+                    tab.slotId === slotId
+                      ? {
+                          ...tab,
+                          uid: uid!,
+                          email: nextEmail,
+                          appTitle: nextWorkspace.appTitle,
+                          logoImage: nextWorkspace.logoImage,
+                        }
+                      : tab
+                  )
+                );
+              }
             }
 
-            setIsSyncing(false);
+            if (!meta.fromCache) {
+              hasReceivedServerSnapshot = true;
+              setIsSyncing(false);
+            } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+              setIsSyncing(false);
+            }
             setIsSwitchingAccount(false);
             return;
           }
 
-          // Subsequent real-time updates from another browser/device
-          if (hasPendingWrites || !data) return;
-          const cloudLastUpdated = data.lastUpdated || 0;
-          if (cloudLastUpdated <= localLastUpdatedRef.current) return;
+          // Document does not exist in snapshot:
+          // NEVER initialize/overwrite a cloud document based on an offline/cached miss!
+          if (meta.fromCache) {
+            if (typeof navigator !== "undefined" && !navigator.onLine) {
+              setIsSyncing(false);
+              setIsSwitchingAccount(false);
+            }
+            return;
+          }
 
-          const nextWorkspace: WorkspaceSnapshot = {
-            links: data.links || [],
-            categories: data.categories || [],
-            appTitle: data.appTitle || "LaunchPad",
-            backgroundImage: data.backgroundImage || DEFAULT_BG,
-            logoImage: data.logoImage || DEFAULT_LOGO,
-            iconSize: data.iconSize || "medium",
-            layoutMode: data.layoutMode || "grid",
-            chromeProfile: data.chromeProfile ?? null,
-          };
-
-          applyWorkspaceSnapshot(nextWorkspace, cloudLastUpdated, cloudLastUpdated);
-          accountCacheRef.current.set(slotId, {
-            ...nextWorkspace,
-            lastUpdated: cloudLastUpdated,
-            lastSyncTime: cloudLastUpdated,
-          });
-
-          updateAccountsState((prev) =>
-            prev.map((tab) =>
-              tab.slotId === slotId
-                ? {
-                    ...tab,
-                    appTitle: nextWorkspace.appTitle,
-                    logoImage: nextWorkspace.logoImage,
-                  }
-                : tab
-            )
-          );
+          hasReceivedServerSnapshot = true;
+          if (!hasInitializedNewDoc) {
+            hasInitializedNewDoc = true;
+            const clean = createDefaultWorkspace();
+            applyWorkspaceSnapshot(clean, Date.now(), null);
+            await performSaveToCloud(slotId, uid!, clean);
+          }
+          setIsSyncing(false);
+          setIsSwitchingAccount(false);
         },
         (err: any) => {
           if (seq !== activationSeqRef.current) return;
@@ -562,7 +710,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             setError(
               "Permiso denegado en Firestore. Habilita Firestore y configura las reglas para 'users/{userId}'."
             );
-          } else {
+          } else if (!hadCachedData) {
             setError("Error conectando con Firestore.");
           }
         },
@@ -577,11 +725,13 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       flushPendingSave,
       lastSyncTime,
       performSaveToCloud,
+      persistSlotCache,
       updateAccountsState,
     ]
   );
 
-  // Cold-boot restore: ONLY initializes the active tab (lazy-loads inactive tabs on click)
+  // Cold-boot restore: hydrates immediately from local cache (0ms), warms all spaces from IndexedDB,
+  // and verifies/syncs only the active tab with Firebase silently in the background.
   useEffect(() => {
     let cancelled = false;
 
@@ -609,6 +759,26 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const storedTabs = readStoredAccounts();
         const storedActive = localStorage.getItem(STORAGE_ACTIVE_SLOT_KEY);
 
+        // Pre-warm ALL spaces from IndexedDB disk cache so switching spaces is always 0ms
+        const cachedMap = await readAllCachedWorkspaces();
+        if (cancelled) return;
+        cachedMap.forEach((rec, key) => {
+          if (!accountCacheRef.current.has(key)) {
+            accountCacheRef.current.set(key, {
+              links: rec.links,
+              categories: rec.categories,
+              appTitle: rec.appTitle || "LaunchPad",
+              backgroundImage: rec.backgroundImage || DEFAULT_BG,
+              logoImage: rec.logoImage || DEFAULT_LOGO,
+              iconSize: rec.iconSize || "medium",
+              layoutMode: rec.layoutMode || "grid",
+              chromeProfile: rec.chromeProfile ?? null,
+              lastUpdated: rec.lastUpdated || 0,
+              lastSyncTime: rec.lastSyncTime ?? null,
+            });
+          }
+        });
+
         // Case 1: No stored tab list yet — check default Firebase slot for existing single-account session
         if (storedTabs.length === 0) {
           const defaultUser = await firebaseService.waitForSlotUser(DEFAULT_SLOT_ID);
@@ -634,12 +804,36 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return;
         }
 
-        // Case 2: Stored tabs exist — ONLY wake the active tab (fallback to next valid tab if expired)
+        // Case 2: Stored tabs exist — hydrate active space immediately from IndexedDB if not already hot-booted
         let remaining = [...storedTabs];
         const preferredSlot =
           storedActive && remaining.some((t) => t.slotId === storedActive)
             ? storedActive
             : remaining[0].slotId;
+
+        const preferredCached = accountCacheRef.current.get(preferredSlot);
+        if (preferredCached && !initialBoot.instantReady) {
+          accountsRef.current = remaining;
+          setAccounts(remaining);
+          activeSlotIdRef.current = preferredSlot;
+          setActiveSlotId(preferredSlot);
+          applyWorkspaceSnapshot(
+            {
+              links: preferredCached.links,
+              categories: preferredCached.categories,
+              appTitle: preferredCached.appTitle,
+              backgroundImage: preferredCached.backgroundImage,
+              logoImage: preferredCached.logoImage,
+              iconSize: preferredCached.iconSize,
+              layoutMode: preferredCached.layoutMode,
+              chromeProfile: preferredCached.chromeProfile ?? null,
+            },
+            preferredCached.lastUpdated,
+            preferredCached.lastSyncTime
+          );
+          // Show cached workspace immediately (~5ms) while Firebase Auth/Firestore verifies in background
+          setIsAuthReady(true);
+        }
 
         // Order candidate slots: preferred first, then others only if preferred expired
         const ordered = [
@@ -670,7 +864,9 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             activated = true;
             break;
           } else {
-            // Session expired for this slot — clean it up and try next
+            // Session expired for this slot — clean up its local cache and try next
+            accountCacheRef.current.delete(candidate.slotId);
+            void deleteCachedWorkspace(candidate.slotId);
             remaining = remaining.filter((t) => t.slotId !== candidate.slotId);
           }
         }
@@ -698,6 +894,48 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Gentle background network reconnect after long idle, sleep/wake, or network recovery
+  // (never clears visible apps or resets the UI)
+  useEffect(() => {
+    let lastHiddenAt = 0;
+    let lastWakeReconnectAt = 0;
+
+    const reconnectSilently = () => {
+      const slotId = activeSlotIdRef.current;
+      if (!slotId || !activeUidRef.current) return;
+      const now = Date.now();
+      if (now - lastWakeReconnectAt < 5000) return;
+      lastWakeReconnectAt = now;
+      void firebaseService.ensureSlotNetworkOnline(slotId);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        lastHiddenAt = Date.now();
+      } else if (document.visibilityState === "visible") {
+        if (lastHiddenAt > 0 && Date.now() - lastHiddenAt > 60_000) {
+          reconnectSilently();
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      reconnectSilently();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("online", handleOnline);
+    const unsubResumed = getDesktopWindow()?.onResumed?.(() => {
+      reconnectSilently();
+    });
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("online", handleOnline);
+      unsubResumed?.();
+    };
   }, []);
 
   // Auto-save whenever active workspace data mutates
@@ -746,6 +984,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // Session expired for the clicked tab — remove it and fall back cleanly
         toast.error(`La sesión de ${targetTab.email} expiró. Inicia sesión nuevamente.`);
         accountCacheRef.current.delete(targetSlotId);
+        void deleteCachedWorkspace(targetSlotId);
         await firebaseService.signOutSlot(targetSlotId);
 
         const nextTabs = accountsRef.current.filter((t) => t.slotId !== targetSlotId);
@@ -886,6 +1125,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       accountCacheRef.current.delete(targetSlotId);
+      void deleteCachedWorkspace(targetSlotId);
       await firebaseService.signOutSlot(targetSlotId);
 
       const nextTabs = currentTabs.filter((t) => t.slotId !== targetSlotId);

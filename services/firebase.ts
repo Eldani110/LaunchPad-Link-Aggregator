@@ -1,6 +1,13 @@
 import { deleteApp, FirebaseApp, getApps, initializeApp } from "firebase/app";
 import { Auth, getAuth, signOut } from "firebase/auth";
-import { Firestore, getFirestore, terminate } from "firebase/firestore";
+import {
+  Firestore,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  terminate,
+} from "firebase/firestore";
 
 // Firebase Web Config identifiers (public by design; access is enforced by Firestore Security Rules)
 const firebaseConfig = {
@@ -21,10 +28,27 @@ export interface FirebaseSlotContext {
   db: Firestore;
 }
 
+/**
+ * Initializes Firestore with persistent IndexedDB local cache so workspaces stay
+ * instantly available across long idle periods, sleep/wake cycles, restarts, and offline moments.
+ */
+function initPersistentFirestore(firebaseApp: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(firebaseApp, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch {
+    // Fallback if Firestore was already initialized on this app instance or IndexedDB is unavailable
+    return getFirestore(firebaseApp);
+  }
+}
+
 // Default app instance (keeps compatibility with existing sessions)
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+export const db = initPersistentFirestore(app);
 
 const slotRegistry = new Map<string, FirebaseSlotContext>([
   [DEFAULT_SLOT_ID, { slotId: DEFAULT_SLOT_ID, app, auth, db }],
@@ -41,7 +65,7 @@ export const getSlotFirebase = (slotId: string = DEFAULT_SLOT_ID): FirebaseSlotC
   const existingApp = getApps().find((a) => a.name === slotId);
   const slotApp = existingApp ?? initializeApp(firebaseConfig, slotId);
   const slotAuth = getAuth(slotApp);
-  const slotDb = getFirestore(slotApp);
+  const slotDb = initPersistentFirestore(slotApp);
 
   const ctx: FirebaseSlotContext = {
     slotId,

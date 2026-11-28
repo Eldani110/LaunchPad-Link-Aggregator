@@ -1200,10 +1200,89 @@ async function openUrlInChromeProfile(rawUrl, options = {}) {
   return Boolean(res && res.ok);
 }
 
+function getInstalledAppsCachePath() {
+  try {
+    return path.join(app.getPath("userData"), "installed-apps-cache.json");
+  } catch {
+    return null;
+  }
+}
+
+function readDiskInstalledAppsCache() {
+  const cachePath = getInstalledAppsCachePath();
+  if (!cachePath) return null;
+  try {
+    if (!fs.existsSync(cachePath)) return null;
+    const raw = fs.readFileSync(cachePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      parsed.platform === process.platform &&
+      Array.isArray(parsed.apps) &&
+      parsed.apps.length > 0
+    ) {
+      return {
+        apps: parsed.apps,
+        timestamp: typeof parsed.timestamp === "number" ? parsed.timestamp : 0,
+      };
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function writeDiskInstalledAppsCache(apps, timestamp) {
+  const cachePath = getInstalledAppsCachePath();
+  if (!cachePath || !Array.isArray(apps)) return;
+  try {
+    const tmpPath = `${cachePath}.${process.pid}.tmp`;
+    fs.writeFileSync(
+      tmpPath,
+      JSON.stringify({ platform: process.platform, timestamp, apps }),
+      "utf8"
+    );
+    fs.renameSync(tmpPath, cachePath);
+  } catch {
+    // non-fatal
+  }
+}
+
 function initLauncher({ getMainWindow, onBeforeNativeDialog, onAfterNativeDialog }) {
   let cachedApps = null;
   let cacheTimestamp = 0;
-  const CACHE_TTL_MS = 60 * 1000;
+  let inFlightScan = null;
+  const CACHE_TTL_MS = 15 * 60 * 1000; // 15 min stale-while-revalidate
+
+  let cachedBrowserEnv = null;
+  let browserEnvTimestamp = 0;
+  const BROWSER_ENV_TTL_MS = 30 * 1000;
+
+  // Hydrate installed apps list from disk cache at startup (0ms picker open after restart/idle)
+  const diskSeed = readDiskInstalledAppsCache();
+  if (diskSeed) {
+    cachedApps = diskSeed.apps;
+    cacheTimestamp = diskSeed.timestamp;
+  }
+
+  const refreshInstalledAppsInBackground = () => {
+    if (inFlightScan) return inFlightScan;
+    inFlightScan = listInstalledApps()
+      .then((fresh) => {
+        cachedApps = fresh;
+        cacheTimestamp = Date.now();
+        writeDiskInstalledAppsCache(fresh, cacheTimestamp);
+        return fresh;
+      })
+      .catch((err) => {
+        console.error("Failed listing installed apps:", err);
+        return cachedApps || [];
+      })
+      .finally(() => {
+        inFlightScan = null;
+      });
+    return inFlightScan;
+  };
 
   ipcMain.handle("desktop:launcher:launch", async (_event, target, args) => {
     return launchApplication(target, args);
@@ -1220,25 +1299,32 @@ function initLauncher({ getMainWindow, onBeforeNativeDialog, onAfterNativeDialog
 
   ipcMain.handle("desktop:launcher:list-installed", async (_event, forceRefresh = false) => {
     const now = Date.now();
-    if (!forceRefresh && cachedApps && now - cacheTimestamp < CACHE_TTL_MS) {
+    if (!forceRefresh && cachedApps) {
+      if (now - cacheTimestamp >= CACHE_TTL_MS) {
+        // Stale-while-revalidate: return cached apps instantaneously and refresh silently
+        void refreshInstalledAppsInBackground();
+      }
       return cachedApps;
     }
-    try {
-      cachedApps = await listInstalledApps();
-      cacheTimestamp = Date.now();
-      return cachedApps;
-    } catch (err) {
-      console.error("Failed listing installed apps:", err);
-      return [];
-    }
+    return refreshInstalledAppsInBackground();
   });
 
+  const getCachedBrowserEnv = () => {
+    const now = Date.now();
+    if (cachedBrowserEnv && now - browserEnvTimestamp < BROWSER_ENV_TTL_MS) {
+      return cachedBrowserEnv;
+    }
+    cachedBrowserEnv = getBrowserEnvironment();
+    browserEnvTimestamp = now;
+    return cachedBrowserEnv;
+  };
+
   ipcMain.handle("desktop:launcher:list-chrome-profiles", async () => {
-    return listChromeProfiles();
+    return getCachedBrowserEnv().profiles;
   });
 
   ipcMain.handle("desktop:launcher:get-browser-env", async () => {
-    const env = getBrowserEnvironment();
+    const env = getCachedBrowserEnv();
     return {
       defaultBrowserId: env.defaultBrowserId,
       defaultBrowserName: env.defaultBrowserName,

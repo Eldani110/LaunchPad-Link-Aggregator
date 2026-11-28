@@ -21,10 +21,13 @@ import {
   DesktopUpdateState,
   DesktopWindowMode,
   DesktopWindowPrefs,
+  formatShortcutLabel,
   getDesktopPlatformLabel,
   getDesktopUpdater,
   getDesktopWindow,
   isDesktopApp,
+  isMacPlatform,
+  keyEventToElectronAccelerator,
 } from "../services/platform";
 
 const formatBytes = (bytes: number): string => {
@@ -51,6 +54,17 @@ export const DesktopUpdatesSection: React.FC = () => {
   const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
   const [windowPrefs, setWindowPrefs] = useState<DesktopWindowPrefs | null>(null);
   const [shortcutDraft, setShortcutDraft] = useState("");
+  const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
+  const isMac = isMacPlatform();
+  const shortcutPresets = isMac
+    ? [
+        "Option+Space",
+        "Command+Shift+Space",
+        "Option+L",
+        "Control+Space",
+        "Command+Option+Space",
+      ]
+    : ["Alt+Space", "CommandOrControl+Shift+Space", "Alt+L", "Control+Alt+Space"];
   const [releases, setReleases] = useState<DesktopReleaseItem[]>([]);
   const [releasesLoading, setReleasesLoading] = useState(false);
   const [releasesError, setReleasesError] = useState<string | null>(null);
@@ -91,6 +105,26 @@ export const DesktopUpdatesSection: React.FC = () => {
     setWindowPrefs(next);
     setShortcutDraft(next.shortcut || "");
   };
+
+  useEffect(() => {
+    if (!isRecordingShortcut) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setIsRecordingShortcut(false);
+        return;
+      }
+      const accel = keyEventToElectronAccelerator(e);
+      if (accel) {
+        setIsRecordingShortcut(false);
+        setShortcutDraft(accel);
+        void updateWindowPref({ shortcut: accel });
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [isRecordingShortcut]);
 
   const loadReleases = useCallback(async () => {
     const updater = getDesktopUpdater();
@@ -248,47 +282,72 @@ export const DesktopUpdatesSection: React.FC = () => {
           </div>
 
           {/* Global Shortcut */}
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-white/65 flex items-center gap-1.5 font-medium">
                 <Keyboard size={12} className="text-blue-300" /> Atajo global (abrir / ocultar)
               </span>
               {windowPrefs.registeredShortcut && !windowPrefs.shortcutError && (
                 <span className="text-[10px] text-emerald-300 font-mono">
-                  Activo: {windowPrefs.registeredShortcut}
+                  Activo: {formatShortcutLabel(windowPrefs.registeredShortcut)}
                 </span>
               )}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {["Alt+Space", "CommandOrControl+Shift+Space", "Alt+L", "Control+Alt+Space"].map(
-                (preset) => (
+              {shortcutPresets.map((preset) => {
+                const isSelected =
+                  formatShortcutLabel(windowPrefs.shortcut) === formatShortcutLabel(preset);
+                return (
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => void updateWindowPref({ shortcut: preset })}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-mono border transition-colors ${
-                      windowPrefs.shortcut === preset
+                    onClick={() => {
+                      setIsRecordingShortcut(false);
+                      void updateWindowPref({ shortcut: preset });
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors ${
+                      isSelected
                         ? "bg-blue-500/25 border-blue-400/50 text-blue-200"
-                        : "bg-black/25 border-white/10 text-white/55 hover:text-white hover:bg-white/10"
+                        : "bg-black/25 border-white/10 text-white/60 hover:text-white hover:bg-white/10"
                     }`}
                   >
-                    {preset.replace("CommandOrControl", "Ctrl/Cmd")}
+                    {formatShortcutLabel(preset)}
                   </button>
-                )
-              )}
+                );
+              })}
             </div>
             <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setIsRecordingShortcut((prev) => !prev)}
+                className={`px-3 py-1.5 rounded-lg text-xs border transition-colors shrink-0 flex items-center gap-1.5 ${
+                  isRecordingShortcut
+                    ? "bg-blue-600/35 border-blue-400 text-blue-100 animate-pulse"
+                    : "bg-white/10 hover:bg-white/20 border-white/10 text-white"
+                }`}
+                title="Pulsa la combinación de teclas que quieras usar"
+              >
+                <Keyboard size={13} />
+                {isRecordingShortcut ? "Pulsa teclas... (Esc)" : "Grabar"}
+              </button>
               <input
                 type="text"
                 value={shortcutDraft}
                 onChange={(e) => setShortcutDraft(e.target.value)}
-                placeholder="Ej. Alt+Space o CommandOrControl+Shift+Space"
-                className="flex-1 bg-black/30 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white placeholder-white/30 focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+                placeholder={
+                  isMac
+                    ? "Ej. Option+Space o Command+Shift+Space"
+                    : "Ej. Alt+Space o Control+Shift+Space"
+                }
+                className="flex-1 min-w-0 bg-black/30 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white placeholder-white/30 focus:outline-none focus:ring-1 focus:ring-blue-500/50"
               />
               <button
                 type="button"
-                onClick={() => void updateWindowPref({ shortcut: shortcutDraft })}
-                className="px-3 py-1.5 bg-white/10 hover:bg-white/20 border border-white/10 rounded-lg text-xs text-white transition-colors"
+                onClick={() => {
+                  setIsRecordingShortcut(false);
+                  void updateWindowPref({ shortcut: shortcutDraft });
+                }}
+                className="px-3 py-1.5 bg-white/10 hover:bg-white/20 border border-white/10 rounded-lg text-xs text-white transition-colors shrink-0"
               >
                 Aplicar
               </button>
@@ -296,6 +355,46 @@ export const DesktopUpdatesSection: React.FC = () => {
             {windowPrefs.shortcutError && (
               <p className="text-[11px] text-amber-300">{windowPrefs.shortcutError}</p>
             )}
+
+            {/* Native In-App Quick Shortcuts Cheat-Sheet */}
+            <div className="pt-2 mt-1 border-t border-white/10 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px] text-white/55">
+              <div className="flex items-center justify-between gap-2">
+                <span>Cambiar espacio</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-white/85">
+                  {isMac ? "⌘1–⌘9" : "Alt+1–9"}
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Espacio ant./sig.</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-white/85">
+                  {isMac ? "⌃Tab / ⌘[ ]" : "Ctrl+Tab"}
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Nuevo enlace/app</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-white/85">
+                  {isMac ? "⌘N" : "Ctrl+N"}
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Nueva carpeta</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-white/85">
+                  {isMac ? "⌘⇧N" : "Ctrl+Shift+N"}
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Enfocar búsqueda</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-white/85">
+                  {isMac ? "⌘K" : "Ctrl+K"}
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Configuración</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-white/85">
+                  {isMac ? "⌘," : "Ctrl+,"}
+                </kbd>
+              </div>
+            </div>
           </div>
 
           {/* Glass Translucency Slider (macOS Liquid Glass tuning) */}

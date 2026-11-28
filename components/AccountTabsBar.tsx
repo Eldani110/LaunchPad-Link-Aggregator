@@ -4,6 +4,7 @@ import { AccountTab } from "../types";
 import { useLaunchpad } from "../context/LaunchpadContext";
 import { AddAccountModal } from "./AddAccountModal";
 import { ConfirmModal } from "./ConfirmModal";
+import { isMacPlatform } from "../services/platform";
 import { toast } from "sonner";
 
 interface AccountTabsBarProps {
@@ -94,23 +95,58 @@ export const AccountTabsBar: React.FC<AccountTabsBarProps> = React.memo(
       return () => strip.removeEventListener("wheel", handleWheel);
     }, [accounts, activeSlotId, onAccountSwitch, switchAccount]);
 
-    // Keyboard shortcut: Alt+1..9 to switch between account tabs instantaneously
+    const isMac = isMacPlatform();
+
+    // Keyboard shortcut: ⌘1..9 on macOS (or Option+1..9), Alt+1..9 on Win/Linux, plus Ctrl+Tab / ⌘[ ]
     useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
-        if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-        const digit = Number(e.key);
-        if (digit >= 1 && digit <= 9 && digit <= accounts.length) {
-          e.preventDefault();
-          const target = accounts[digit - 1];
-          if (target && target.slotId !== activeSlotId) {
-            switchAccount(target.slotId);
-            onAccountSwitch?.();
+        const isSpaceDigitCombo = isMac
+          ? ((e.metaKey && !e.ctrlKey && !e.altKey) || (e.altKey && !e.metaKey && !e.ctrlKey)) &&
+            !e.shiftKey
+          : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+
+        if (isSpaceDigitCombo) {
+          const digitMatch = /^Digit([1-9])$/.exec(e.code);
+          const digit = digitMatch ? Number(digitMatch[1]) : Number(e.key);
+          if (digit >= 1 && digit <= 9 && digit <= accounts.length) {
+            e.preventDefault();
+            const target = accounts[digit - 1];
+            if (target && target.slotId !== activeSlotId) {
+              switchAccount(target.slotId);
+              onAccountSwitch?.();
+            }
+            return;
+          }
+        }
+
+        if (accounts.length > 1) {
+          const cycleDir =
+            e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab"
+              ? e.shiftKey
+                ? -1
+                : 1
+              : isMac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight")
+              ? e.code === "BracketLeft"
+                ? -1
+                : 1
+              : 0;
+          if (cycleDir !== 0) {
+            e.preventDefault();
+            const currentIdx = accounts.findIndex((a) => a.slotId === activeSlotId);
+            if (currentIdx !== -1) {
+              const nextIdx = (currentIdx + cycleDir + accounts.length) % accounts.length;
+              const target = accounts[nextIdx];
+              if (target && target.slotId !== activeSlotId) {
+                switchAccount(target.slotId);
+                onAccountSwitch?.();
+              }
+            }
           }
         }
       };
       window.addEventListener("keydown", handleKeyDown);
       return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [accounts, activeSlotId, onAccountSwitch, switchAccount]);
+    }, [isMac, accounts, activeSlotId, onAccountSwitch, switchAccount]);
 
     const handleSelectTab = (slotId: string) => {
       if (slotId === activeSlotId) return;
@@ -157,7 +193,7 @@ export const AccountTabsBar: React.FC<AccountTabsBarProps> = React.memo(
                   }}
                   role="tab"
                   aria-selected={isActive}
-                  title={`${tab.email} (Alt+${idx + 1})`}
+                  title={`${tab.email} (${isMac ? `⌘${idx + 1}` : `Alt+${idx + 1}`})`}
                   onClick={() => handleSelectTab(tab.slotId)}
                   className={`group relative h-full min-w-[136px] max-w-[230px] shrink-0 px-3 rounded-t-xl border-t border-x flex items-center gap-2 cursor-pointer transition-all duration-150 ${
                     isActive

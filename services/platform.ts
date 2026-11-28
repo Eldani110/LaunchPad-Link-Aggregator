@@ -132,6 +132,8 @@ export interface DesktopWindowBridge {
   quit: () => Promise<boolean>;
   onPrefsChange: (callback: (prefs: DesktopWindowPrefs) => void) => () => void;
   onShown: (callback: () => void) => () => void;
+  onResumed?: (callback: () => void) => () => void;
+  onOpenSettings?: (callback: (tab?: "categories" | "general" | "desktop") => void) => () => void;
 }
 
 export interface LaunchpadDesktopBridge {
@@ -255,21 +257,98 @@ export const getDesktopWindow = (): DesktopWindowBridge | null => {
   return window.launchpadDesktop?.window ?? null;
 };
 
+export const isMacPlatform = (): boolean => {
+  const desktopPlatform = getDesktopPlatform();
+  if (desktopPlatform) return desktopPlatform === "darwin";
+  if (typeof navigator !== "undefined") {
+    return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+  }
+  return false;
+};
+
 export const formatShortcutLabel = (accelerator: string | null | undefined): string => {
   if (!accelerator) return "";
-  const isMac = getDesktopPlatform() === "darwin";
+  const isMac = isMacPlatform();
   if (isMac) {
     return accelerator
       .replace(/CommandOrControl/gi, "⌘")
-      .replace(/Command|Cmd/gi, "⌘")
+      .replace(/Command|Cmd|Super|Meta/gi, "⌘")
       .replace(/Control|Ctrl/gi, "⌃")
       .replace(/Shift/gi, "⇧")
-      .replace(/Alt|Option/gi, "⌥")
+      .replace(/Option|Alt/gi, "⌥")
+      .replace(/\bSpace\b/gi, "Space")
+      .replace(/\bEscape\b/gi, "⎋")
+      .replace(/\bReturn|Enter\b/gi, "↩")
       .replace(/\+/g, "");
   }
   return accelerator
     .replace(/CommandOrControl/gi, "Ctrl")
-    .replace(/Control/gi, "Ctrl");
+    .replace(/Control/gi, "Ctrl")
+    .replace(/Option/gi, "Alt");
+};
+
+/**
+ * Converts a browser KeyboardEvent into a valid Electron globalShortcut accelerator.
+ * Uses `e.code` for letters/digits/Space so macOS Option dead-keys (e.g. Option+L -> "¬")
+ * produce clean Electron accelerators like "Option+L" or "Option+Space".
+ */
+export const keyEventToElectronAccelerator = (e: KeyboardEvent): string | null => {
+  const modifierOnlyCodes = new Set([
+    "MetaLeft",
+    "MetaRight",
+    "ControlLeft",
+    "ControlRight",
+    "AltLeft",
+    "AltRight",
+    "ShiftLeft",
+    "ShiftRight",
+  ]);
+  if (modifierOnlyCodes.has(e.code)) return null;
+
+  const isMac = isMacPlatform();
+  const parts: string[] = [];
+  if (e.metaKey) parts.push(isMac ? "Command" : "Super");
+  if (e.ctrlKey) parts.push("Control");
+  if (e.altKey) parts.push(isMac ? "Option" : "Alt");
+  if (e.shiftKey) parts.push("Shift");
+
+  // Require at least one modifier for a global shortcut (unless Function key F1-F12)
+  let mainKey = "";
+  if (e.code === "Space") {
+    mainKey = "Space";
+  } else if (/^Key([A-Z])$/.test(e.code)) {
+    mainKey = e.code.slice(3);
+  } else if (/^Digit([0-9])$/.test(e.code)) {
+    mainKey = e.code.slice(5);
+  } else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.code)) {
+    mainKey = e.code;
+  } else if (e.code === "Backquote") {
+    mainKey = "`";
+  } else if (e.code === "Minus") {
+    mainKey = "-";
+  } else if (e.code === "Equal") {
+    mainKey = "=";
+  } else if (e.code === "BracketLeft") {
+    mainKey = "[";
+  } else if (e.code === "BracketRight") {
+    mainKey = "]";
+  } else if (e.code === "Comma") {
+    mainKey = ",";
+  } else if (e.code === "Period") {
+    mainKey = ".";
+  } else if (e.code === "Slash") {
+    mainKey = "/";
+  } else if (e.code === "Tab") {
+    mainKey = "Tab";
+  } else if (e.key && e.key.length === 1 && /[a-zA-Z0-9]/.test(e.key)) {
+    mainKey = e.key.toUpperCase();
+  }
+
+  if (!mainKey) return null;
+  if (parts.length === 0 && !/^F\d+$/.test(mainKey)) return null;
+
+  parts.push(mainKey);
+  return parts.join("+");
 };
 
 export const launchDesktopApp = async (
@@ -284,6 +363,70 @@ export const launchDesktopApp = async (
     };
   }
   return launcher.launch(target, args);
+};
+
+const DESKTOP_PREFS_CACHE_KEY = "launchpad_desktop_prefs_cache";
+
+export const readCachedDesktopPrefs = (): DesktopWindowPrefs | null => {
+  if (!isDesktopApp() || typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(DESKTOP_PREFS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.windowMode === "launcher" || parsed.windowMode === "window")) {
+      return parsed as DesktopWindowPrefs;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+export const writeCachedDesktopPrefs = (prefs: DesktopWindowPrefs): void => {
+  if (!isDesktopApp() || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(DESKTOP_PREFS_CACHE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+};
+
+/**
+ * Extracts a normalized hostname from a URL string so multiple links on the same
+ * domain share one cached favicon instead of re-fetching separate URLs.
+ */
+export const extractFaviconDomain = (rawUrl: string): string => {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "";
+  try {
+    const normalized = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    const parsed = new URL(normalized);
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, "").split(/[/?#]/)[0].toLowerCase();
+  }
+};
+
+/**
+ * Returns the optimal favicon URL:
+ * - On Desktop (`app://launchpad`), routes through the persistent local disk cache
+ *   so icons render in <1ms even after hours idle, sleep, or offline.
+ * - On Web (and dev server), uses Google's favicon service with a normalized hostname
+ *   for maximum browser HTTP cache reuse.
+ */
+export const getFaviconUrl = (rawUrl: string, size: number = 128): string => {
+  const domain = extractFaviconDomain(rawUrl);
+  if (!domain) return "";
+  const clampedSize = size <= 64 ? 64 : 128;
+  if (
+    typeof window !== "undefined" &&
+    window.location?.origin === "app://launchpad"
+  ) {
+    return `app://launchpad/__favicon?domain=${encodeURIComponent(domain)}&sz=${clampedSize}`;
+  }
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${clampedSize}`;
 };
 
 /**

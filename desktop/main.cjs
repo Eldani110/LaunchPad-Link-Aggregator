@@ -7,10 +7,12 @@ const {
   ipcMain,
   nativeImage,
   net,
+  powerMonitor,
   protocol,
   screen,
   shell,
 } = require("electron");
+const crypto = require("crypto");
 const { execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -37,6 +39,14 @@ app.setName("LaunchPad");
 
 if (process.platform === "win32") {
   app.setAppUserModelId("com.launchpad.aggregator");
+}
+
+if (!IS_SMOKE_TEST) {
+  // Keep the hidden launcher renderer warm across hours of idle, window occlusion, and
+  // macOS App Nap so reopening is instant and Firebase sync never stalls or reloads from 0.
+  app.commandLine.appendSwitch("disable-renderer-backgrounding");
+  app.commandLine.appendSwitch("disable-background-timer-throttling");
+  app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 }
 
 // Acquire single-instance lock BEFORE any KDE XWayland relaunch so clicking the OS app icon
@@ -427,12 +437,44 @@ function applyKdeBlurRegion(win) {
 function getDefaultDesktopPrefs() {
   return {
     windowMode: "launcher", // "launcher" (floating Spotlight/Apps glass panel) | "window" (standard window)
-    shortcut: "Alt+Space",
+    shortcut: process.platform === "darwin" ? "Option+Space" : "Alt+Space",
     autoHideOnBlur: true,
     autoHideOnLaunch: true,
     openAtLogin: false,
     glassOpacity: hasNativeOsBlur() ? 0.34 : 0.62,
   };
+}
+
+function normalizeShortcutAccelerator(raw) {
+  if (typeof raw !== "string") return "";
+  let s = raw.trim();
+  if (!s) return "";
+  // Support macOS glyphs or friendly aliases if typed manually
+  s = s
+    .replace(/⌘/g, "Command+")
+    .replace(/⌥/g, "Option+")
+    .replace(/⌃/g, "Control+")
+    .replace(/⇧/g, "Shift+")
+    .replace(/\bOpt\b/gi, "Option")
+    .replace(/\bCmd\b/gi, "Command")
+    .replace(/\bCtrl\b/gi, "Control")
+    .replace(/\+\+/g, "+")
+    .replace(/^\+|\+$/g, "");
+  return s;
+}
+
+function formatTrayShortcutHint(accelerator) {
+  if (!accelerator) return "";
+  if (process.platform === "darwin") {
+    return accelerator
+      .replace(/CommandOrControl/gi, "⌘")
+      .replace(/Command|Cmd|Super|Meta/gi, "⌘")
+      .replace(/Control|Ctrl/gi, "⌃")
+      .replace(/Shift/gi, "⇧")
+      .replace(/Option|Alt/gi, "⌥")
+      .replace(/\+/g, "");
+  }
+  return accelerator.replace(/CommandOrControl/gi, "Ctrl").replace(/Control/gi, "Ctrl");
 }
 
 function loadDesktopPrefs() {
@@ -515,7 +557,7 @@ function registerGlobalToggleShortcut(accelerator) {
   registeredShortcut = null;
   shortcutError = null;
 
-  const clean = typeof accelerator === "string" ? accelerator.trim() : "";
+  const clean = normalizeShortcutAccelerator(accelerator);
   if (!clean) {
     refreshTrayMenu();
     return;
@@ -528,7 +570,11 @@ function registerGlobalToggleShortcut(accelerator) {
     if (ok) {
       registeredShortcut = clean;
     } else {
-      shortcutError = `El sistema ya usa "${clean}". Prueba otro atajo (ej. CommandOrControl+Shift+Space).`;
+      const example =
+        process.platform === "darwin"
+          ? "Option+Space o Command+Shift+Space"
+          : "Ctrl+Shift+Space o Alt+L";
+      shortcutError = `El sistema ya usa "${formatTrayShortcutHint(clean)}". Prueba otro atajo (ej. ${example}).`;
     }
   } catch (err) {
     shortcutError = `Atajo inválido "${clean}": ${err?.message || "formato no reconocido"}`;
@@ -805,11 +851,146 @@ function toggleMainWindow({ fromExternalTrigger = false } = {}) {
   }
 }
 
-// --- Local Protocol ---
+// --- Local Protocol & Persistent Favicon Disk Cache ---
+
+const FAVICON_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days before silent background refresh
+const inFlightFaviconFetches = new Map();
+
+function getFaviconCacheDir() {
+  const dir = path.join(app.getPath("userData"), "favicon-cache");
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } catch {
+    // ignore
+  }
+  return dir;
+}
+
+function sniffImageContentType(buf) {
+  if (!buf || buf.length < 4) return "image/png";
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return "image/png";
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return "image/gif";
+  }
+  if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
+    return "image/x-icon";
+  }
+  if (
+    buf.length >= 12 &&
+    buf.toString("ascii", 0, 4) === "RIFF" &&
+    buf.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  const head = buf.toString("utf8", 0, Math.min(buf.length, 64)).trimStart();
+  if (head.startsWith("<svg") || head.startsWith("<?xml")) {
+    return "image/svg+xml";
+  }
+  return "image/png";
+}
+
+async function fetchAndCacheFavicon(domain, size, cacheFilePath) {
+  const cacheKey = `${domain}:${size}`;
+  if (inFlightFaviconFetches.has(cacheKey)) {
+    return inFlightFaviconFetches.get(cacheKey);
+  }
+
+  const job = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const remoteUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${size}`;
+      const res = await net.fetch(remoteUrl, { signal: controller.signal });
+      if (!res.ok) return null;
+      const arr = await res.arrayBuffer();
+      const buf = Buffer.from(arr);
+      if (!buf.length) return null;
+
+      try {
+        const tmpPath = `${cacheFilePath}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmpPath, buf);
+        fs.renameSync(tmpPath, cacheFilePath);
+      } catch {
+        // Non-fatal: still serve the fetched buffer
+      }
+      return buf;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      inFlightFaviconFetches.delete(cacheKey);
+    }
+  })();
+
+  inFlightFaviconFetches.set(cacheKey, job);
+  return job;
+}
+
+async function handleCachedFaviconRequest(url) {
+  const rawDomain = (url.searchParams.get("domain") || "").trim().toLowerCase();
+  const szParam = parseInt(url.searchParams.get("sz") || "128", 10);
+  const size = szParam <= 64 ? 64 : 128;
+
+  if (!rawDomain || rawDomain.length > 253 || !/^[a-z0-9.-]+$/.test(rawDomain)) {
+    return new Response(null, { status: 400 });
+  }
+
+  const hash = crypto
+    .createHash("sha1")
+    .update(`${rawDomain}:${size}`)
+    .digest("hex");
+  const cacheFilePath = path.join(getFaviconCacheDir(), `${hash}.img`);
+
+  try {
+    if (fs.existsSync(cacheFilePath)) {
+      const stat = fs.statSync(cacheFilePath);
+      if (stat.size > 0) {
+        const buf = fs.readFileSync(cacheFilePath);
+        if (Date.now() - stat.mtimeMs > FAVICON_CACHE_TTL_MS) {
+          // Stale-while-revalidate: serve from SSD in <1ms and refresh silently in background
+          void fetchAndCacheFavicon(rawDomain, size, cacheFilePath);
+        }
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            "Content-Type": sniffImageContentType(buf),
+            "Cache-Control": "public, max-age=604800, immutable",
+          },
+        });
+      }
+    }
+  } catch {
+    // Fall through to network fetch
+  }
+
+  const fetched = await fetchAndCacheFavicon(rawDomain, size, cacheFilePath);
+  if (!fetched) {
+    return new Response(null, { status: 404 });
+  }
+
+  return new Response(fetched, {
+    status: 200,
+    headers: {
+      "Content-Type": sniffImageContentType(fetched),
+      "Cache-Control": "public, max-age=604800, immutable",
+    },
+  });
+}
 
 function registerLocalAppProtocol() {
   protocol.handle(APP_SCHEME, (request) => {
     const url = new URL(request.url);
+    if (url.pathname === "/__favicon") {
+      return handleCachedFaviconRequest(url);
+    }
+
     let requestedPath = decodeURIComponent(url.pathname || "/");
     if (requestedPath === "/" || requestedPath === "") {
       requestedPath = "/index.html";
@@ -837,7 +1018,9 @@ function registerLocalAppProtocol() {
 function refreshTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   const isLauncher = desktopPrefs.windowMode === "launcher";
-  const shortcutHint = registeredShortcut ? ` (${registeredShortcut})` : "";
+  const shortcutHint = registeredShortcut
+    ? ` (${formatTrayShortcutHint(registeredShortcut)})`
+    : "";
 
   const menu = Menu.buildFromTemplate([
     {
@@ -905,6 +1088,16 @@ function buildApplicationMenu() {
             label: app.name,
             submenu: [
               { role: "about" },
+              {
+                label: "Configuración...",
+                accelerator: "Command+,",
+                click: () => {
+                  showMainWindow();
+                  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+                    mainWindow.webContents.send("desktop:window:open-settings", "desktop");
+                  }
+                },
+              },
               {
                 label: "Buscar actualizaciones...",
                 click: () => {
@@ -991,6 +1184,7 @@ function createMainWindow({ showImmediately = true } = {}) {
     nodeIntegration: false,
     sandbox: true,
     spellcheck: true,
+    backgroundThrottling: false,
   };
 
   const win11Acrylic = isWindows11();
@@ -1163,6 +1357,23 @@ function createMainWindow({ showImmediately = true } = {}) {
     }
   });
 
+  // Self-heal if the OS ever evicts/kills the renderer process under extreme memory pressure;
+  // persistent local workspace cache restores all apps instantaneously on reload.
+  win.webContents.on("render-process-gone", (_event, details) => {
+    if (IS_SMOKE_TEST || isQuitting || isRecreatingWindow) return;
+    if (details?.reason === "clean-exit") return;
+    console.warn("Renderer process exited unexpectedly:", details?.reason);
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) {
+        if (DEV_URL) {
+          win.loadURL(DEV_URL);
+        } else {
+          win.loadURL(`${APP_ORIGIN}/index.html`);
+        }
+      }
+    }, 300);
+  });
+
   if (DEV_URL) {
     win.loadURL(DEV_URL);
   } else {
@@ -1221,7 +1432,9 @@ async function updateDesktopPrefs(patch) {
     ...(patch.windowMode === "launcher" || patch.windowMode === "window"
       ? { windowMode: patch.windowMode }
       : {}),
-    ...(typeof patch.shortcut === "string" ? { shortcut: patch.shortcut.trim() } : {}),
+    ...(typeof patch.shortcut === "string"
+      ? { shortcut: normalizeShortcutAccelerator(patch.shortcut) }
+      : {}),
     ...(typeof patch.autoHideOnBlur === "boolean"
       ? { autoHideOnBlur: patch.autoHideOnBlur }
       : {}),
@@ -1403,6 +1616,25 @@ if (hasLock && !NEEDS_KDE_X11_RELAUNCH) {
         showMainWindow();
       }
     });
+
+    // Wake / unlock-screen recovery: gently wake Firebase sync without reloading or wiping UI
+    if (!IS_SMOKE_TEST && powerMonitor) {
+      let lastResumeNoticeAt = 0;
+      const handleSystemWake = () => {
+        const now = Date.now();
+        if (now - lastResumeNoticeAt < 3000) return;
+        lastResumeNoticeAt = now;
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+          mainWindow.webContents.send("desktop:window:resumed");
+        }
+        if (IS_KDE_WAYLAND && !kwinCursorPlacementActive) {
+          installKwinCursorPlacement();
+        }
+        updaterController?.checkIfStale?.();
+      };
+      powerMonitor.on("resume", handleSystemWake);
+      powerMonitor.on("unlock-screen", handleSystemWake);
+    }
   });
 
   app.on("window-all-closed", () => {

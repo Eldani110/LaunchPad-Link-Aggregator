@@ -28,6 +28,7 @@ import {
   getCurrentDesktopOS,
   getDesktopLauncher,
   getDesktopPlatform,
+  getFaviconUrl,
   getLocalAppFallbackIcon,
   getOSLabel,
   inferTargetOSFromPath,
@@ -328,7 +329,7 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
         ? getLocalAppFallbackIcon(title)
         : ""
       : url
-      ? `https://www.google.com/s2/favicons?domain=${url}&sz=64`
+      ? getFaviconUrl(url, 64)
       : "");
 
   useEffect(() => {

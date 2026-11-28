@@ -5,7 +5,12 @@ import { LaunchpadProvider, useLaunchpad } from "./context/LaunchpadContext";
 import { Home } from "./pages/Home";
 import { Login } from "./pages/Login";
 import { DesktopUpdateBanner } from "./components/DesktopUpdateBanner";
-import { getDesktopWindow, isDesktopApp } from "./services/platform";
+import {
+  getDesktopWindow,
+  isDesktopApp,
+  readCachedDesktopPrefs,
+  writeCachedDesktopPrefs,
+} from "./services/platform";
 import { Toaster } from "sonner";
 
 const ProtectedRoute: React.FC<{ children: React.ReactElement }> = ({ children }) => {
@@ -36,8 +41,22 @@ export default function App() {
       document.documentElement.classList.toggle("desktop-launcher-mode", mode === "launcher");
     };
 
-    winBridge.getPrefs().then((p) => applyModeClass(p.windowMode)).catch(() => {});
-    const unsub = winBridge.onPrefsChange((p) => applyModeClass(p.windowMode));
+    const cachedPrefs = readCachedDesktopPrefs();
+    if (cachedPrefs) {
+      applyModeClass(cachedPrefs.windowMode);
+    }
+
+    winBridge
+      .getPrefs()
+      .then((p) => {
+        writeCachedDesktopPrefs(p);
+        applyModeClass(p.windowMode);
+      })
+      .catch(() => {});
+    const unsub = winBridge.onPrefsChange((p) => {
+      writeCachedDesktopPrefs(p);
+      applyModeClass(p.windowMode);
+    });
     return () => {
       unsub();
       document.documentElement.classList.remove("desktop-launcher-mode");

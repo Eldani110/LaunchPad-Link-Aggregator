@@ -2,7 +2,7 @@
 import React from "react";
 import { Category, LinkItem } from "../types";
 import { Pencil, Folder, Globe, ChevronRight, File, MoreVertical, Copy, Monitor } from "lucide-react";
-import { getLocalAppFallbackIcon } from "../services/platform";
+import { getFaviconUrl, getLocalAppFallbackIcon } from "../services/platform";
 
 interface ListViewProps {
   categories: Category[];
@@ -29,7 +29,7 @@ export const ListView: React.FC<ListViewProps> = ({
   const getIconUrl = (link: LinkItem) => {
      if (link.customIconUrl) return link.customIconUrl;
      if (link.itemType === "app") return getLocalAppFallbackIcon(link.title);
-     return `https://www.google.com/s2/favicons?domain=${link.url}&sz=64`;
+     return getFaviconUrl(link.url, 64);
   }
 
   // Render a Folder Row

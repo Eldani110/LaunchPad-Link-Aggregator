@@ -30,6 +30,22 @@ contextBridge.exposeInMainWorld("launchpadDesktop", {
         ipcRenderer.removeListener("desktop:window:shown", listener);
       };
     },
+    onResumed: (callback) => {
+      if (typeof callback !== "function") return () => {};
+      const listener = () => callback();
+      ipcRenderer.on("desktop:window:resumed", listener);
+      return () => {
+        ipcRenderer.removeListener("desktop:window:resumed", listener);
+      };
+    },
+    onOpenSettings: (callback) => {
+      if (typeof callback !== "function") return () => {};
+      const listener = (_event, tab) => callback(tab);
+      ipcRenderer.on("desktop:window:open-settings", listener);
+      return () => {
+        ipcRenderer.removeListener("desktop:window:open-settings", listener);
+      };
+    },
   },
   launcher: {
     launch: (target, args) => ipcRenderer.invoke("desktop:launcher:launch", target, args),
