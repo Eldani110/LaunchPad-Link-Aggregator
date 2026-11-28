@@ -103,7 +103,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/55 backdrop-blur-md animate-in fade-in duration-200"
+      className="electron-no-drag fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/55 backdrop-blur-md animate-in fade-in duration-200"
       onClick={() => !isSubmitting && onClose()}
     >
       <div

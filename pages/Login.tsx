@@ -114,16 +114,18 @@ export const Login: React.FC = () => {
       {/* Background (full wallpaper in normal/web mode; rounded translucent shell in floating launcher mode) */}
       {isLauncherMode ? (
         <div
-          className="electron-drag absolute inset-0 z-0 rounded-[22px] bg-neutral-900/55"
+          className="absolute inset-0 z-0 rounded-[22px] bg-neutral-900/55"
           style={{
             boxShadow:
               "inset 0 0.75px 0 0 rgba(255, 255, 255, 0.34), inset 0 0 0 0.75px rgba(255, 255, 255, 0.14)",
           }}
         >
+          {/* Top-only drag strip so macOS never blocks clicks/inputs inside the login card */}
+          <div className="electron-drag absolute top-0 left-0 right-16 h-11" />
           <button
             type="button"
             onClick={() => void getDesktopWindow()?.hide()}
-            className="electron-no-drag absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white/70 hover:text-white transition-colors"
+            className="electron-no-drag absolute top-4 right-4 z-20 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white/70 hover:text-white transition-colors"
             title="Ocultar"
           >
             <X size={16} />
@@ -139,7 +141,7 @@ export const Login: React.FC = () => {
       )}
 
       {/* Login Card */}
-      <div className="relative z-10 w-full max-w-md bg-black/45 border border-white/10 rounded-3xl p-8 shadow-2xl animate-in zoom-in-95 duration-500 flex flex-col items-center text-center">
+      <div className="electron-no-drag relative z-10 w-full max-w-md bg-black/45 border border-white/10 rounded-3xl p-8 shadow-2xl animate-in zoom-in-95 duration-500 flex flex-col items-center text-center">
         <div className="w-20 h-20 mb-4 rounded-3xl overflow-hidden shadow-2xl border border-white/10">
           <img src={logoImage} alt="Logo" className="w-full h-full object-cover" />
         </div>
