@@ -52,8 +52,10 @@ contextBridge.exposeInMainWorld("launchpadDesktop", {
     pickApp: () => ipcRenderer.invoke("desktop:launcher:pick-app"),
     listInstalled: (forceRefresh = false) =>
       ipcRenderer.invoke("desktop:launcher:list-installed", forceRefresh),
-    listChromeProfiles: () => ipcRenderer.invoke("desktop:launcher:list-chrome-profiles"),
-    getBrowserEnv: () => ipcRenderer.invoke("desktop:launcher:get-browser-env"),
+    listChromeProfiles: (forceRefresh = false) =>
+      ipcRenderer.invoke("desktop:launcher:list-chrome-profiles", Boolean(forceRefresh)),
+    getBrowserEnv: (forceRefresh = false) =>
+      ipcRenderer.invoke("desktop:launcher:get-browser-env", Boolean(forceRefresh)),
   },
   updater: {
     getState: () => ipcRenderer.invoke("desktop:updater:get-state"),

@@ -434,6 +434,31 @@ function applyKdeBlurRegion(win) {
   }
 }
 
+function sanitizeLocalProfileRef(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const mode = raw.mode === "system" || raw.mode === "profile" || raw.mode === "auto" ? raw.mode : null;
+  if (!mode) return null;
+  const clean = { mode };
+  if (typeof raw.browserId === "string" && raw.browserId.trim()) clean.browserId = raw.browserId.trim();
+  if (typeof raw.browserName === "string" && raw.browserName.trim()) clean.browserName = raw.browserName.trim();
+  if (typeof raw.directory === "string" && raw.directory.trim()) clean.directory = raw.directory.trim();
+  if (typeof raw.name === "string" && raw.name.trim()) clean.name = raw.name.trim();
+  if (typeof raw.email === "string" && raw.email.trim()) clean.email = raw.email.trim();
+  return clean;
+}
+
+function sanitizeLocalProfileMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || "").trim();
+    if (!key) continue;
+    const clean = sanitizeLocalProfileRef(v);
+    if (clean) out[key] = clean;
+  }
+  return out;
+}
+
 function getDefaultDesktopPrefs() {
   return {
     windowMode: "launcher", // "launcher" (floating Spotlight/Apps glass panel) | "window" (standard window)
@@ -442,6 +467,9 @@ function getDefaultDesktopPrefs() {
     autoHideOnLaunch: true,
     openAtLogin: false,
     glassOpacity: hasNativeOsBlur() ? 0.34 : 0.62,
+    preferredBrowserId: null, // null = OS default browser; or "chrome", "brave", "edge", "arc", "vivaldi", "chromium"
+    localSpaceProfiles: {},
+    localLinkProfiles: {},
   };
 }
 
@@ -503,6 +531,12 @@ function loadDesktopPrefs() {
           ? parsed.openAtLogin
           : defaults.openAtLogin,
       glassOpacity: parsedOpacity,
+      preferredBrowserId:
+        typeof parsed.preferredBrowserId === "string" && parsed.preferredBrowserId.trim()
+          ? parsed.preferredBrowserId.trim()
+          : null,
+      localSpaceProfiles: sanitizeLocalProfileMap(parsed.localSpaceProfiles),
+      localLinkProfiles: sanitizeLocalProfileMap(parsed.localLinkProfiles),
     };
   } catch {
     return defaults;
@@ -1427,6 +1461,44 @@ async function updateDesktopPrefs(patch) {
   const prevShortcut = desktopPrefs.shortcut;
   const prevOpenAtLogin = desktopPrefs.openAtLogin;
 
+  const nextLocalSpaceProfiles = { ...(desktopPrefs.localSpaceProfiles || {}) };
+  if (patch.localSpaceProfiles && typeof patch.localSpaceProfiles === "object") {
+    Object.assign(
+      nextLocalSpaceProfiles,
+      sanitizeLocalProfileMap(patch.localSpaceProfiles)
+    );
+  }
+  if (patch.setLocalSpaceProfile && typeof patch.setLocalSpaceProfile.key === "string") {
+    const k = patch.setLocalSpaceProfile.key.trim();
+    if (k) {
+      const clean = sanitizeLocalProfileRef(patch.setLocalSpaceProfile.profile);
+      if (clean) nextLocalSpaceProfiles[k] = clean;
+      else delete nextLocalSpaceProfiles[k];
+    }
+  }
+  if (patch.clearAllLocalOverrides === true) {
+    Object.keys(nextLocalSpaceProfiles).forEach((k) => delete nextLocalSpaceProfiles[k]);
+  }
+
+  const nextLocalLinkProfiles = { ...(desktopPrefs.localLinkProfiles || {}) };
+  if (patch.localLinkProfiles && typeof patch.localLinkProfiles === "object") {
+    Object.assign(
+      nextLocalLinkProfiles,
+      sanitizeLocalProfileMap(patch.localLinkProfiles)
+    );
+  }
+  if (patch.setLocalLinkProfile && typeof patch.setLocalLinkProfile.linkId === "string") {
+    const k = patch.setLocalLinkProfile.linkId.trim();
+    if (k) {
+      const clean = sanitizeLocalProfileRef(patch.setLocalLinkProfile.profile);
+      if (clean) nextLocalLinkProfiles[k] = clean;
+      else delete nextLocalLinkProfiles[k];
+    }
+  }
+  if (patch.clearAllLocalOverrides === true) {
+    Object.keys(nextLocalLinkProfiles).forEach((k) => delete nextLocalLinkProfiles[k]);
+  }
+
   const next = {
     ...desktopPrefs,
     ...(patch.windowMode === "launcher" || patch.windowMode === "window"
@@ -1445,6 +1517,16 @@ async function updateDesktopPrefs(patch) {
     ...(typeof patch.glassOpacity === "number" && Number.isFinite(patch.glassOpacity)
       ? { glassOpacity: Math.min(0.88, Math.max(0.10, patch.glassOpacity)) }
       : {}),
+    ...(patch.preferredBrowserId === null || typeof patch.preferredBrowserId === "string"
+      ? {
+          preferredBrowserId:
+            typeof patch.preferredBrowserId === "string" && patch.preferredBrowserId.trim()
+              ? patch.preferredBrowserId.trim()
+              : null,
+        }
+      : {}),
+    localSpaceProfiles: nextLocalSpaceProfiles,
+    localLinkProfiles: nextLocalLinkProfiles,
   };
 
   saveDesktopPrefs(next);
@@ -1496,7 +1578,41 @@ if (hasLock && !NEEDS_KDE_X11_RELAUNCH) {
   ipcMain.handle("desktop:open-external", async (_event, rawUrl, options) => {
     if (typeof rawUrl === "string" && isAllowedExternalUrl(rawUrl)) {
       if (options && typeof options === "object") {
-        const openedInChrome = await openUrlInChromeProfile(rawUrl, options);
+        // Resolve effective browser profile with strict precedence:
+        // 1. Device-local link override -> 2. Cloud link override ->
+        // 3. Device-local space override -> 4. Cloud space profile / auto
+        const linkId = typeof options.linkId === "string" ? options.linkId.trim() : "";
+        const spaceKey = typeof options.spaceKey === "string" ? options.spaceKey.trim() : "";
+        const localLinkOverride =
+          linkId && desktopPrefs?.localLinkProfiles ? desktopPrefs.localLinkProfiles[linkId] : null;
+        const localSpaceOverride =
+          spaceKey && desktopPrefs?.localSpaceProfiles
+            ? desktopPrefs.localSpaceProfiles[spaceKey]
+            : null;
+
+        let effectiveProfile = options.chromeProfile ?? null;
+        let isLocalOverride = false;
+
+        if (localLinkOverride) {
+          effectiveProfile = localLinkOverride;
+          isLocalOverride = true;
+        } else if (options.linkChromeProfile) {
+          effectiveProfile = options.linkChromeProfile;
+          isLocalOverride = false;
+        } else if (localSpaceOverride) {
+          effectiveProfile = localSpaceOverride;
+          isLocalOverride = true;
+        } else if (options.spaceChromeProfile !== undefined) {
+          effectiveProfile = options.spaceChromeProfile;
+          isLocalOverride = false;
+        }
+
+        const openedInChrome = await openUrlInChromeProfile(rawUrl, {
+          chromeProfile: effectiveProfile,
+          spaceEmail: options.spaceEmail,
+          preferredBrowserId: desktopPrefs?.preferredBrowserId || null,
+          isLocalOverride,
+        });
         if (openedInChrome) {
           return true;
         }

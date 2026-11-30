@@ -21,6 +21,7 @@ import { suggestCategory } from "../services/geminiService";
 import { useLaunchpad } from "../context/LaunchpadContext";
 import {
   ChromeProfileInfo,
+  DesktopWindowPrefs,
   findMatchingLocalChromeProfile,
   formatChromeProfileOptionLabel,
   getBrowserEnvironment,
@@ -28,8 +29,10 @@ import {
   getCurrentDesktopOS,
   getDesktopLauncher,
   getDesktopPlatform,
+  getDesktopWindow,
   getFaviconUrl,
   getLocalAppFallbackIcon,
+  getLocalSpaceKey,
   getOSLabel,
   inferTargetOSFromPath,
   InstalledAppInfo,
@@ -49,7 +52,8 @@ interface AddEditFormProps {
     itemType: LinkItemType,
     launchArgs?: string,
     targetOs?: TargetOS,
-    chromeProfile?: ChromeProfileRef | null
+    chromeProfile?: ChromeProfileRef | null,
+    localOnlyProfile?: { enabled: boolean; profile: ChromeProfileRef | null }
   ) => void;
   onCancel: () => void;
   onDelete?: () => void;
@@ -65,7 +69,12 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
   onDelete,
   onDuplicate,
 }) => {
-  const { importLink, chromeProfile: spaceChromeProfile, userEmail } = useLaunchpad();
+  const {
+    importLink,
+    chromeProfile: spaceChromeProfile,
+    userEmail,
+    activeSlotId,
+  } = useLaunchpad();
   const desktopMode = isDesktopApp();
   const desktopPlatform = getDesktopPlatform();
   const currentDesktopOs = getCurrentDesktopOS();
@@ -76,6 +85,8 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
   const [url, setUrl] = useState("");
   const [launchArgs, setLaunchArgs] = useState("");
   const [linkChromeProfile, setLinkChromeProfile] = useState<ChromeProfileRef | null>(null);
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopWindowPrefs | null>(null);
+  const [applyProfileLocally, setApplyProfileLocally] = useState(false);
   const [chromeProfiles, setChromeProfiles] = useState<ChromeProfileInfo[]>([]);
   const [hasMultipleBrowsers, setHasMultipleBrowsers] = useState(false);
   const [customIconUrl, setCustomIconUrl] = useState("");
@@ -179,10 +190,40 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
         setHasMultipleBrowsers((env.browsers?.length || 0) > 1);
       }
     }).catch(() => {});
+
+    const winBridge = getDesktopWindow();
+    if (!winBridge) {
+      return () => {
+        active = false;
+      };
+    }
+
+    winBridge
+      .getPrefs()
+      .then((prefs) => {
+        if (!active) return;
+        setDesktopPrefs(prefs);
+        const existingLocal = initialData?.id
+          ? prefs.localLinkProfiles?.[initialData.id] ?? null
+          : null;
+        if (existingLocal) {
+          setApplyProfileLocally(true);
+          setLinkChromeProfile(existingLocal);
+        } else {
+          setApplyProfileLocally(false);
+        }
+      })
+      .catch(() => {});
+
+    const unsub = winBridge.onPrefsChange((next) => {
+      if (active) setDesktopPrefs(next);
+    });
+
     return () => {
       active = false;
+      unsub();
     };
-  }, [desktopMode]);
+  }, [desktopMode, initialData?.id]);
 
   // Installed PC Apps picker state (Desktop only)
   const [showInstalledPicker, setShowInstalledPicker] = useState(false);
@@ -366,19 +407,62 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
     return options;
   }, [categories]);
 
-  const inheritedSpaceMatch = useMemo(
-    () => findMatchingLocalChromeProfile(chromeProfiles, spaceChromeProfile, userEmail),
-    [chromeProfiles, spaceChromeProfile, userEmail]
+  const preferredBrowserId = desktopPrefs?.preferredBrowserId || null;
+  const localSpaceKey = useMemo(
+    () => getLocalSpaceKey(userEmail, activeSlotId),
+    [userEmail, activeSlotId]
   );
+  const existingLocalLinkOverride = initialData?.id
+    ? desktopPrefs?.localLinkProfiles?.[initialData.id] ?? null
+    : null;
+  const localSpaceOverride = desktopPrefs?.localSpaceProfiles?.[localSpaceKey] ?? null;
+
+  const inheritedSpaceMatch = useMemo(
+    () =>
+      findMatchingLocalChromeProfile(
+        chromeProfiles,
+        localSpaceOverride ?? spaceChromeProfile,
+        userEmail,
+        {
+          preferredBrowserId,
+          isLocalOverride: Boolean(localSpaceOverride),
+        }
+      ),
+    [chromeProfiles, localSpaceOverride, spaceChromeProfile, userEmail, preferredBrowserId]
+  );
+
+  const matchedLinkChromeProfile = useMemo(() => {
+    if (!linkChromeProfile) return inheritedSpaceMatch;
+    return findMatchingLocalChromeProfile(chromeProfiles, linkChromeProfile, userEmail, {
+      preferredBrowserId,
+      isLocalOverride: applyProfileLocally,
+    });
+  }, [
+    chromeProfiles,
+    linkChromeProfile,
+    inheritedSpaceMatch,
+    userEmail,
+    preferredBrowserId,
+    applyProfileLocally,
+  ]);
 
   const linkChromeSelectValue = useMemo(() => {
     if (!linkChromeProfile) return "inherit";
     if (linkChromeProfile.mode === "system") return "system";
     if (linkChromeProfile.mode === "auto") return "inherit";
-    const matched = findMatchingLocalChromeProfile(chromeProfiles, linkChromeProfile, userEmail);
+    const matched = findMatchingLocalChromeProfile(chromeProfiles, linkChromeProfile, userEmail, {
+      preferredBrowserId,
+      isLocalOverride: applyProfileLocally,
+    });
     if (matched) return `prof:${getChromeProfileKey(matched)}`;
     return "saved-remote";
-  }, [linkChromeProfile, chromeProfiles, userEmail]);
+  }, [
+    linkChromeProfile,
+    chromeProfiles,
+    userEmail,
+    preferredBrowserId,
+    applyProfileLocally,
+  ]);
 
   const handleLinkChromeProfileChange = (val: string) => {
     if (val === "inherit") {
@@ -416,7 +500,10 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
         itemType,
         itemType === "app" ? launchArgs.trim() || undefined : undefined,
         itemType === "app" ? targetOs : undefined,
-        itemType === "web" ? linkChromeProfile : null
+        itemType === "web" ? linkChromeProfile : null,
+        itemType === "web" && desktopMode
+          ? { enabled: applyProfileLocally, profile: linkChromeProfile }
+          : undefined
       );
     }
   };
@@ -731,18 +818,18 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
         </>
       )}
 
-      {/* Optional Per-Link Chrome Profile Override (Web links on Desktop) */}
+      {/* Optional Per-Link Browser Profile Override (Web links on Desktop) */}
       {itemType === "web" && desktopMode && (
         <div className="space-y-2">
           <label className="text-xs font-medium text-gray-400 uppercase flex justify-between">
-            <span>Perfil de Google Chrome (Opcional)</span>
-            <span className="text-[10px] text-white/35 normal-case font-normal">
+            <span>Perfil de Navegador (Opcional)</span>
+            <span className="text-[10px] text-white/45 normal-case font-normal">
               {linkChromeProfile?.mode === "system"
                 ? "Navegador del sistema"
+                : matchedLinkChromeProfile
+                ? `${matchedLinkChromeProfile.browserName || "Chrome"}: ${matchedLinkChromeProfile.name}`
                 : linkChromeProfile
                 ? linkChromeProfile.name || linkChromeProfile.directory
-                : inheritedSpaceMatch
-                ? `Espacio: ${inheritedSpaceMatch.name}`
                 : "Según espacio"}
             </span>
           </label>
@@ -757,10 +844,10 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
             >
               <option value="inherit" className="bg-gray-800 text-white">
                 Usar perfil del espacio{" "}
-                {spaceChromeProfile?.mode === "system"
+                {(localSpaceOverride ?? spaceChromeProfile)?.mode === "system"
                   ? "(Navegador del sistema)"
                   : inheritedSpaceMatch
-                  ? `(${inheritedSpaceMatch.name})`
+                  ? `(${inheritedSpaceMatch.browserName ? `${inheritedSpaceMatch.browserName}: ` : ""}${inheritedSpaceMatch.name})`
                   : "(Automático)"}
               </option>
               <option value="system" className="bg-gray-800 text-white">
@@ -782,6 +869,31 @@ export const AddEditForm: React.FC<AddEditFormProps> = ({
             </select>
             <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none border-l-4 border-l-transparent border-r-4 border-r-transparent border-t-4 border-t-white/50"></div>
           </div>
+
+          <label className="flex items-center justify-between gap-2 cursor-pointer text-[11px] text-white/60 hover:text-white/90">
+            <span className="flex items-center gap-1.5">
+              <span>Aplicar solo en este dispositivo</span>
+              {applyProfileLocally && (
+                <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200">
+                  Solo este equipo
+                </span>
+              )}
+            </span>
+            <input
+              type="checkbox"
+              checked={applyProfileLocally}
+              onChange={(e) => {
+                const nextLocal = e.target.checked;
+                setApplyProfileLocally(nextLocal);
+                if (nextLocal) {
+                  setLinkChromeProfile(existingLocalLinkOverride ?? linkChromeProfile);
+                } else {
+                  setLinkChromeProfile(initialData?.chromeProfile ?? null);
+                }
+              }}
+              className="accent-blue-500 w-3.5 h-3.5 rounded"
+            />
+          </label>
         </div>
       )}
 

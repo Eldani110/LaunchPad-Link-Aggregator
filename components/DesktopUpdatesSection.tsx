@@ -15,13 +15,17 @@ import {
   Sparkles,
   Keyboard,
   LayoutGrid,
+  Globe,
 } from "lucide-react";
 import {
+  BrowserEnvironmentInfo,
   DesktopReleaseItem,
   DesktopUpdateState,
   DesktopWindowMode,
   DesktopWindowPrefs,
+  DesktopWindowPrefsPatch,
   formatShortcutLabel,
+  getBrowserEnvironment,
   getDesktopPlatformLabel,
   getDesktopUpdater,
   getDesktopWindow,
@@ -53,6 +57,8 @@ const formatDate = (iso: string | null): string => {
 export const DesktopUpdatesSection: React.FC = () => {
   const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
   const [windowPrefs, setWindowPrefs] = useState<DesktopWindowPrefs | null>(null);
+  const [browserEnv, setBrowserEnv] = useState<BrowserEnvironmentInfo | null>(null);
+  const [loadingBrowsers, setLoadingBrowsers] = useState(false);
   const [shortcutDraft, setShortcutDraft] = useState("");
   const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
   const isMac = isMacPlatform();
@@ -98,13 +104,28 @@ export const DesktopUpdatesSection: React.FC = () => {
     };
   }, []);
 
-  const updateWindowPref = async (patch: Partial<DesktopWindowPrefs>) => {
+  const updateWindowPref = async (patch: DesktopWindowPrefsPatch) => {
     const winBridge = getDesktopWindow();
     if (!winBridge) return;
     const next = await winBridge.updatePrefs(patch);
     setWindowPrefs(next);
     setShortcutDraft(next.shortcut || "");
   };
+
+  const loadBrowserEnv = useCallback(async (forceRefresh = false) => {
+    if (!isDesktopApp()) return;
+    setLoadingBrowsers(true);
+    try {
+      const env = await getBrowserEnvironment(forceRefresh);
+      setBrowserEnv(env);
+    } finally {
+      setLoadingBrowsers(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBrowserEnv(false);
+  }, [loadBrowserEnv]);
 
   useEffect(() => {
     if (!isRecordingShortcut) return;
@@ -459,6 +480,79 @@ export const DesktopUpdatesSection: React.FC = () => {
                 className="accent-blue-500 w-4 h-4 rounded"
               />
             </label>
+          </div>
+
+          {/* Device-Local Browser Preference */}
+          <div className="space-y-2 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-white/80 flex items-center gap-1.5">
+                <Globe size={12} className="text-blue-300" />
+                Navegador preferido en este dispositivo
+                <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-white/10 text-white/65 font-normal">
+                  Solo este equipo
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadBrowserEnv(true)}
+                className="p-1 rounded-md text-white/50 hover:text-white hover:bg-white/10 transition-colors"
+                title="Volver a detectar navegadores"
+              >
+                <RefreshCw size={11} className={loadingBrowsers ? "animate-spin" : ""} />
+              </button>
+            </div>
+
+            <div className="relative">
+              <select
+                value={windowPrefs.preferredBrowserId || ""}
+                onChange={(e) =>
+                  void updateWindowPref({
+                    preferredBrowserId: e.target.value || null,
+                  })
+                }
+                className="w-full appearance-none bg-black/30 border border-white/10 rounded-lg px-3 py-2 pr-8 text-xs text-white focus:outline-none focus:ring-1 focus:ring-blue-500/50 transition-all cursor-pointer"
+              >
+                <option value="" className="bg-gray-900 text-white">
+                  Predeterminado del sistema
+                  {browserEnv?.defaultBrowserName ? ` (${browserEnv.defaultBrowserName})` : ""}
+                </option>
+                {(browserEnv?.browsers || []).map((b) => (
+                  <option key={b.id} value={b.id} className="bg-gray-900 text-white">
+                    {b.name}
+                    {b.isDefaultBrowser ? " (predeterminado)" : ""}
+                  </option>
+                ))}
+              </select>
+              <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none border-l-4 border-l-transparent border-r-4 border-r-transparent border-t-4 border-t-white/50" />
+            </div>
+
+            <p className="text-[10.5px] text-white/45 leading-relaxed">
+              Los enlaces compartidos buscan el perfil por correo o nombre dentro de este navegador, sin cambiar la configuración de tus otros equipos.
+            </p>
+
+            {(() => {
+              const localSpacesCount = Object.keys(windowPrefs.localSpaceProfiles || {}).length;
+              const localLinksCount = Object.keys(windowPrefs.localLinkProfiles || {}).length;
+              const totalOverrides = localSpacesCount + localLinksCount;
+              if (totalOverrides === 0) return null;
+              return (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-400/20 text-[10.5px] text-blue-200">
+                  <span>
+                    {totalOverrides}{" "}
+                    {totalOverrides === 1 ? "ajuste local activo" : "ajustes locales activos"} en este equipo
+                    {localSpacesCount > 0 ? ` (${localSpacesCount} esp.)` : ""}
+                    {localLinksCount > 0 ? ` (${localLinksCount} enl.)` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void updateWindowPref({ clearAllLocalOverrides: true })}
+                    className="text-blue-300 hover:text-white underline shrink-0"
+                  >
+                    Restablecer
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

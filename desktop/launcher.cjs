@@ -1074,7 +1074,12 @@ function listChromeProfiles() {
   return getBrowserEnvironment().profiles;
 }
 
-function resolveBrowserProfileTarget(profileRef, spaceEmail) {
+function resolveBrowserProfileTarget(profileRef, spaceEmail, options = {}) {
+  const {
+    preferredBrowserId = null,
+    isLocalOverride = false,
+  } = options || {};
+
   if (profileRef && profileRef.mode === "system") {
     return null;
   }
@@ -1084,36 +1089,67 @@ function resolveBrowserProfileTarget(profileRef, spaceEmail) {
   if (profiles.length === 0) return null;
 
   const normalize = (v) => String(v || "").trim().toLowerCase();
+  const devicePreferredId = String(preferredBrowserId || "").trim() || null;
 
-  // Helper: prefer requested browserId if present, else OS default Chromium browser (already sorted first)
-  const pickBest = (matches, preferredBrowserId) => {
+  /**
+   * Picks the best browser match for a set of matching profiles:
+   * - For device-local overrides: honor the exact browser chosen on THIS device first.
+   * - For shared cloud profiles: honor THIS device's preferred browser -> THIS device's OS default
+   *   Chromium browser -> cloud browserId (tie-breaker) -> any other installed browser (fallback).
+   */
+  const pickBest = (matches, cloudBrowserId) => {
     if (!matches.length) return null;
-    if (preferredBrowserId) {
-      const exactBrowser = matches.find((m) => m.browserId === preferredBrowserId);
-      if (exactBrowser) return exactBrowser;
+
+    if (isLocalOverride && cloudBrowserId) {
+      const exactLocal = matches.find((m) => m.browserId === cloudBrowserId);
+      if (exactLocal) return exactLocal;
     }
+
+    if (devicePreferredId) {
+      const byDevicePref = matches.find((m) => m.browserId === devicePreferredId);
+      if (byDevicePref) return byDevicePref;
+    }
+
+    const byOsDefault = matches.find((m) => m.isDefaultBrowser);
+    if (byOsDefault) return byOsDefault;
+
+    if (cloudBrowserId) {
+      const byCloudBrowser = matches.find((m) => m.browserId === cloudBrowserId);
+      if (byCloudBrowser) return byCloudBrowser;
+    }
+
     return matches[0];
   };
 
   let matchedProfile = null;
 
   if (!profileRef || profileRef.mode === "auto") {
-    // Auto-match mode: match space email across detected browsers (default browser prioritized)
+    // Auto-match mode: match space email across detected browsers (device browser prioritized)
     const targetEmail = normalize(spaceEmail);
     if (targetEmail) {
       const emailMatches = profiles.filter((p) => normalize(p.email) === targetEmail);
       matchedProfile = pickBest(emailMatches, null);
     }
   } else {
-    const prefBrowserId = String(profileRef.browserId || "").trim() || null;
+    const refBrowserId = String(profileRef.browserId || "").trim() || null;
     const refEmail = normalize(profileRef.email);
     const refName = normalize(profileRef.name);
     const refDir = String(profileRef.directory || "").trim();
 
+    // 0. For explicit device-local overrides, exact browserId + directory on THIS machine wins first
+    if (isLocalOverride && refBrowserId && refDir) {
+      const exactLocal = profiles.find(
+        (p) => p.browserId === refBrowserId && p.directory === refDir
+      );
+      if (exactLocal) {
+        matchedProfile = exactLocal;
+      }
+    }
+
     // 1. Cross-device exact email match (highest accuracy across Ubuntu, macOS, Windows)
-    if (refEmail) {
+    if (!matchedProfile && refEmail) {
       const byEmail = profiles.filter((p) => normalize(p.email) === refEmail);
-      matchedProfile = pickBest(byEmail, prefBrowserId);
+      matchedProfile = pickBest(byEmail, refBrowserId);
     }
 
     // 2. Display / Gaia name match (e.g. profiles without signed-in Google email across devices)
@@ -1121,7 +1157,7 @@ function resolveBrowserProfileTarget(profileRef, spaceEmail) {
       const byName = profiles.filter(
         (p) => normalize(p.name) === refName || normalize(p.gaiaName) === refName
       );
-      matchedProfile = pickBest(byName, prefBrowserId);
+      matchedProfile = pickBest(byName, refBrowserId);
     }
 
     // 3. Exact directory match ONLY when it does not conflict with a different email/name
@@ -1135,7 +1171,7 @@ function resolveBrowserProfileTarget(profileRef, spaceEmail) {
         }
         return true;
       });
-      matchedProfile = pickBest(byDir, prefBrowserId);
+      matchedProfile = pickBest(byDir, refBrowserId);
     }
   }
 
@@ -1160,7 +1196,14 @@ async function openUrlInChromeProfile(rawUrl, options = {}) {
     return false;
   }
 
-  const target = resolveBrowserProfileTarget(options?.chromeProfile, options?.spaceEmail);
+  const target = resolveBrowserProfileTarget(
+    options?.chromeProfile,
+    options?.spaceEmail,
+    {
+      preferredBrowserId: options?.preferredBrowserId || null,
+      isLocalOverride: Boolean(options?.isLocalOverride),
+    }
+  );
   if (!target) return false;
 
   const { browser, profile } = target;
@@ -1309,9 +1352,9 @@ function initLauncher({ getMainWindow, onBeforeNativeDialog, onAfterNativeDialog
     return refreshInstalledAppsInBackground();
   });
 
-  const getCachedBrowserEnv = () => {
+  const getCachedBrowserEnv = (forceRefresh = false) => {
     const now = Date.now();
-    if (cachedBrowserEnv && now - browserEnvTimestamp < BROWSER_ENV_TTL_MS) {
+    if (!forceRefresh && cachedBrowserEnv && now - browserEnvTimestamp < BROWSER_ENV_TTL_MS) {
       return cachedBrowserEnv;
     }
     cachedBrowserEnv = getBrowserEnvironment();
@@ -1319,12 +1362,12 @@ function initLauncher({ getMainWindow, onBeforeNativeDialog, onAfterNativeDialog
     return cachedBrowserEnv;
   };
 
-  ipcMain.handle("desktop:launcher:list-chrome-profiles", async () => {
-    return getCachedBrowserEnv().profiles;
+  ipcMain.handle("desktop:launcher:list-chrome-profiles", async (_event, forceRefresh = false) => {
+    return getCachedBrowserEnv(Boolean(forceRefresh)).profiles;
   });
 
-  ipcMain.handle("desktop:launcher:get-browser-env", async () => {
-    const env = getCachedBrowserEnv();
+  ipcMain.handle("desktop:launcher:get-browser-env", async (_event, forceRefresh = false) => {
+    const env = getCachedBrowserEnv(Boolean(forceRefresh));
     return {
       defaultBrowserId: env.defaultBrowserId,
       defaultBrowserName: env.defaultBrowserName,

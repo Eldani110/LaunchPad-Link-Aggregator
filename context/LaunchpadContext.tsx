@@ -55,7 +55,7 @@ interface LaunchpadContextType {
     launchArgs?: string,
     targetOs?: TargetOS,
     chromeProfile?: ChromeProfileRef | null
-  ) => void;
+  ) => string;
   deleteLink: (id: string) => void;
   duplicateLink: (id: string) => void;
   addCategory: (title: string, parentId?: string | null) => void;
@@ -1223,9 +1223,11 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               : l
           )
         );
+        return existingId;
       } else {
+        const newId = uuidv4();
         const newLink: LinkItem = {
-          id: uuidv4(),
+          id: newId,
           title,
           url,
           itemType,
@@ -1237,6 +1239,7 @@ export const LaunchpadProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: Date.now(),
         };
         setLinks((prev) => [...prev, newLink]);
+        return newId;
       }
     },
     []

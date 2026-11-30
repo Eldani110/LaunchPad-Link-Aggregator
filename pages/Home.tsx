@@ -23,6 +23,7 @@ import {
   getDesktopWindow,
   getFaviconUrl,
   getLocalAppFallbackIcon,
+  getLocalSpaceKey,
   isDesktopApp,
   isLinkVisibleOnCurrentPlatform,
   isMacPlatform,
@@ -77,6 +78,7 @@ export const Home = () => {
     updateLayoutMode,
     chromeProfile,
     userEmail,
+    activeSlotId,
     error,
     clearError
   } = useLaunchpad();
@@ -307,6 +309,10 @@ export const Home = () => {
       return;
     }
     openExternalLink(link.url, {
+      linkId: link.id,
+      spaceKey: getLocalSpaceKey(userEmail, activeSlotId),
+      linkChromeProfile: link.chromeProfile ?? null,
+      spaceChromeProfile: chromeProfile,
       chromeProfile: link.chromeProfile ?? chromeProfile,
       spaceEmail: userEmail,
     });
@@ -893,8 +899,33 @@ export const Home = () => {
                 categories={categories}
                 initialData={editingLink}
                 currentFolderId={activeFolderId}
-                onSave={(t, u, cIcon, cId, itemType, launchArgs, targetOs, linkChromeProfile) => {
-                    saveLink(t, u, cIcon, cId, editingLink?.id, itemType, launchArgs, targetOs, linkChromeProfile);
+                onSave={(t, u, cIcon, cId, itemType, launchArgs, targetOs, linkChromeProfile, localOnlyProfile) => {
+                    const cloudProfileToSave =
+                      itemType === "web" && localOnlyProfile?.enabled
+                        ? editingLink?.chromeProfile ?? null
+                        : linkChromeProfile;
+                    const savedId = saveLink(
+                      t,
+                      u,
+                      cIcon,
+                      cId,
+                      editingLink?.id,
+                      itemType,
+                      launchArgs,
+                      targetOs,
+                      cloudProfileToSave
+                    );
+                    if (desktopMode && itemType === "web" && savedId && localOnlyProfile) {
+                      const winBridge = getDesktopWindow();
+                      if (winBridge) {
+                        void winBridge.updatePrefs({
+                          setLocalLinkProfile: {
+                            linkId: savedId,
+                            profile: localOnlyProfile.enabled ? localOnlyProfile.profile : null,
+                          },
+                        });
+                      }
+                    }
                     setIsLinkModalOpen(false);
                     setEditingLink(null);
                 }}

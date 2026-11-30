@@ -12,11 +12,14 @@ import { DesktopUpdatesSection } from "./DesktopUpdatesSection";
 import {
   BrowserEnvironmentInfo,
   ChromeProfileInfo,
+  DesktopWindowPrefs,
   findMatchingLocalChromeProfile,
   formatChromeProfileOptionLabel,
   getBrowserEnvironment,
   getChromeProfileKey,
   getDesktopUpdater,
+  getDesktopWindow,
+  getLocalSpaceKey,
   isDesktopApp,
 } from "../services/platform";
 
@@ -56,6 +59,7 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
     isSyncing, 
     lastSyncTime, 
     userEmail,
+    activeSlotId,
     disconnectCloud,
     iconSize,
     updateIconSize,
@@ -102,46 +106,100 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
   const [selectedChromeProfile, setSelectedChromeProfile] = useState<ChromeProfileRef | null>(
     chromeProfile ?? null
   );
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopWindowPrefs | null>(null);
+  const [applySpaceProfileLocally, setApplySpaceProfileLocally] = useState(false);
   const [chromeProfiles, setChromeProfiles] = useState<ChromeProfileInfo[]>([]);
   const [browserEnv, setBrowserEnv] = useState<BrowserEnvironmentInfo | null>(null);
   const [loadingChromeProfiles, setLoadingChromeProfiles] = useState(false);
+  const localSpaceKey = useMemo(
+    () => getLocalSpaceKey(userEmail, activeSlotId),
+    [userEmail, activeSlotId]
+  );
 
-  const loadLocalChromeProfiles = useCallback(async () => {
-    if (!desktopMode) return;
-    setLoadingChromeProfiles(true);
-    try {
-      const env = await getBrowserEnvironment();
-      setBrowserEnv(env);
-      setChromeProfiles(env.profiles);
-    } finally {
-      setLoadingChromeProfiles(false);
-    }
-  }, [desktopMode]);
+  const loadLocalChromeProfiles = useCallback(
+    async (forceRefresh = false) => {
+      if (!desktopMode) return;
+      setLoadingChromeProfiles(true);
+      try {
+        const env = await getBrowserEnvironment(forceRefresh);
+        setBrowserEnv(env);
+        setChromeProfiles(env.profiles);
+      } finally {
+        setLoadingChromeProfiles(false);
+      }
+    },
+    [desktopMode]
+  );
 
   useEffect(() => {
-    setSelectedChromeProfile(chromeProfile ?? null);
-  }, [chromeProfile]);
+    if (!desktopMode) return;
+    const winBridge = getDesktopWindow();
+    if (!winBridge) return;
+    let active = true;
+    winBridge
+      .getPrefs()
+      .then((prefs) => {
+        if (!active) return;
+        setDesktopPrefs(prefs);
+        const existingLocal = prefs.localSpaceProfiles?.[localSpaceKey] ?? null;
+        if (existingLocal) {
+          setApplySpaceProfileLocally(true);
+          setSelectedChromeProfile(existingLocal);
+        } else {
+          setApplySpaceProfileLocally(false);
+          setSelectedChromeProfile(chromeProfile ?? null);
+        }
+      })
+      .catch(() => {});
+    const unsub = winBridge.onPrefsChange((next) => {
+      if (active) setDesktopPrefs(next);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [desktopMode, localSpaceKey, chromeProfile]);
 
   useEffect(() => {
     if (desktopMode && activeTab === "general") {
-      void loadLocalChromeProfiles();
+      void loadLocalChromeProfiles(false);
     }
   }, [desktopMode, activeTab, loadLocalChromeProfiles]);
 
   const hasMultipleBrowsers = (browserEnv?.browsers?.length || 0) > 1;
+  const preferredBrowserId = desktopPrefs?.preferredBrowserId || null;
+  const existingLocalSpaceOverride = desktopPrefs?.localSpaceProfiles?.[localSpaceKey] ?? null;
 
   const matchedSpaceChromeProfile = useMemo(
-    () => findMatchingLocalChromeProfile(chromeProfiles, selectedChromeProfile, userEmail),
-    [chromeProfiles, selectedChromeProfile, userEmail]
+    () =>
+      findMatchingLocalChromeProfile(chromeProfiles, selectedChromeProfile, userEmail, {
+        preferredBrowserId,
+        isLocalOverride: applySpaceProfileLocally,
+      }),
+    [chromeProfiles, selectedChromeProfile, userEmail, preferredBrowserId, applySpaceProfileLocally]
   );
 
   const spaceChromeSelectValue = useMemo(() => {
     if (!selectedChromeProfile || selectedChromeProfile.mode === "auto") return "auto";
     if (selectedChromeProfile.mode === "system") return "system";
-    const matched = findMatchingLocalChromeProfile(chromeProfiles, selectedChromeProfile, userEmail);
+    const matched = findMatchingLocalChromeProfile(
+      chromeProfiles,
+      selectedChromeProfile,
+      userEmail,
+      {
+        preferredBrowserId,
+        isLocalOverride: applySpaceProfileLocally,
+      }
+    );
     if (matched) return `prof:${getChromeProfileKey(matched)}`;
     return "saved-remote";
-  }, [selectedChromeProfile, chromeProfiles, userEmail]);
+  }, [
+    selectedChromeProfile,
+    chromeProfiles,
+    userEmail,
+    preferredBrowserId,
+    applySpaceProfileLocally,
+  ]);
 
   const handleSpaceChromeProfileChange = (val: string) => {
     if (val === "auto") {
@@ -286,9 +344,29 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
     onSaveLogo(logoUrl);
     updateIconSize(selectedSize);
     if (desktopMode) {
-      updateChromeProfile(
-        selectedChromeProfile?.mode === "auto" ? null : selectedChromeProfile
-      );
+      const normalized =
+        selectedChromeProfile?.mode === "auto" ? null : selectedChromeProfile;
+      const winBridge = getDesktopWindow();
+      if (applySpaceProfileLocally) {
+        if (winBridge) {
+          void winBridge.updatePrefs({
+            setLocalSpaceProfile: {
+              key: localSpaceKey,
+              profile: normalized,
+            },
+          });
+        }
+      } else {
+        updateChromeProfile(normalized);
+        if (existingLocalSpaceOverride && winBridge) {
+          void winBridge.updatePrefs({
+            setLocalSpaceProfile: {
+              key: localSpaceKey,
+              profile: null,
+            },
+          });
+        }
+      }
     }
     onCancel(); 
   };
@@ -678,7 +756,7 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
                   </label>
                   <button
                     type="button"
-                    onClick={() => void loadLocalChromeProfiles()}
+                    onClick={() => void loadLocalChromeProfiles(true)}
                     className="p-1 rounded-md text-white/50 hover:text-white hover:bg-white/10 transition-colors"
                     title="Volver a detectar navegadores y perfiles"
                   >
@@ -688,8 +766,13 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
 
                 {browserEnv?.defaultBrowserName && (
                   <p className="text-[11px] text-white/45">
-                    Navegador predeterminado en este equipo:{" "}
-                    <span className="text-white/80 font-medium">{browserEnv.defaultBrowserName}</span>
+                    Navegador activo en este equipo:{" "}
+                    <span className="text-white/80 font-medium">
+                      {preferredBrowserId
+                        ? browserEnv.browsers.find((b) => b.id === preferredBrowserId)?.name ||
+                          preferredBrowserId
+                        : `${browserEnv.defaultBrowserName} (predeterminado)`}
+                    </span>
                   </p>
                 )}
 
@@ -723,13 +806,43 @@ export const SettingsForm: React.FC<SettingsFormProps> = ({
                   <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none border-l-4 border-l-transparent border-r-4 border-r-transparent border-t-4 border-t-white/50" />
                 </div>
 
+                <label className="flex items-center justify-between gap-2 pt-0.5 cursor-pointer text-[11px] text-white/70 hover:text-white">
+                  <span className="flex items-center gap-1.5">
+                    <span>Aplicar solo en este dispositivo</span>
+                    {applySpaceProfileLocally && (
+                      <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200">
+                        Solo este equipo
+                      </span>
+                    )}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={applySpaceProfileLocally}
+                    onChange={(e) => {
+                      const nextLocal = e.target.checked;
+                      setApplySpaceProfileLocally(nextLocal);
+                      if (nextLocal) {
+                        setSelectedChromeProfile(
+                          existingLocalSpaceOverride ?? selectedChromeProfile
+                        );
+                      } else {
+                        setSelectedChromeProfile(chromeProfile ?? null);
+                      }
+                    }}
+                    className="accent-blue-500 w-3.5 h-3.5 rounded"
+                  />
+                </label>
+
                 <p className="text-[11px] leading-relaxed text-white/55">
                   {selectedChromeProfile?.mode === "system" ? (
                     "Los enlaces de este espacio se abrirán en tu navegador predeterminado (salvo enlaces con perfil propio)."
                   ) : matchedSpaceChromeProfile ? (
                     <span className="text-emerald-300/90">
-                      ✓ Los enlaces abrirán en <strong>{matchedSpaceChromeProfile.browserName || "Chrome"}</strong>:{" "}
-                      <strong>{matchedSpaceChromeProfile.name}</strong> ({matchedSpaceChromeProfile.directory}).
+                      ✓ En este equipo abrirá en <strong>{matchedSpaceChromeProfile.browserName || "Chrome"}</strong>:{" "}
+                      <strong>{matchedSpaceChromeProfile.name}</strong> ({matchedSpaceChromeProfile.directory})
+                      {applySpaceProfileLocally
+                        ? " — guardado solo aquí."
+                        : " — en otros equipos buscará por correo/nombre."}
                     </span>
                   ) : chromeProfiles.length === 0 ? (
                     "No se detectaron perfiles de Chrome/Chromium en este equipo; se usará el navegador predeterminado."

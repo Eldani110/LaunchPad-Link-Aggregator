@@ -97,15 +97,19 @@ export interface BrowserEnvironmentInfo {
 
 export interface OpenExternalOptions {
   chromeProfile?: ChromeProfileRef | null;
+  linkChromeProfile?: ChromeProfileRef | null;
+  spaceChromeProfile?: ChromeProfileRef | null;
   spaceEmail?: string | null;
+  linkId?: string | null;
+  spaceKey?: string | null;
 }
 
 export interface DesktopLauncherBridge {
   launch: (target: string, args?: string) => Promise<LaunchAppResult>;
   pickApp: () => Promise<PickLocalAppResult>;
   listInstalled: (forceRefresh?: boolean) => Promise<InstalledAppInfo[]>;
-  listChromeProfiles?: () => Promise<ChromeProfileInfo[]>;
-  getBrowserEnv?: () => Promise<BrowserEnvironmentInfo>;
+  listChromeProfiles?: (forceRefresh?: boolean) => Promise<ChromeProfileInfo[]>;
+  getBrowserEnv?: (forceRefresh?: boolean) => Promise<BrowserEnvironmentInfo>;
 }
 
 export type DesktopWindowMode = "launcher" | "window";
@@ -118,13 +122,22 @@ export interface DesktopWindowPrefs {
   openAtLogin: boolean;
   glassOpacity?: number;
   hasNativeBlur?: boolean;
+  preferredBrowserId?: string | null;
+  localSpaceProfiles?: Record<string, ChromeProfileRef>;
+  localLinkProfiles?: Record<string, ChromeProfileRef>;
   registeredShortcut: string | null;
   shortcutError: string | null;
 }
 
+export interface DesktopWindowPrefsPatch extends Partial<DesktopWindowPrefs> {
+  setLocalSpaceProfile?: { key: string; profile: ChromeProfileRef | null };
+  setLocalLinkProfile?: { linkId: string; profile: ChromeProfileRef | null };
+  clearAllLocalOverrides?: boolean;
+}
+
 export interface DesktopWindowBridge {
   getPrefs: () => Promise<DesktopWindowPrefs>;
-  updatePrefs: (patch: Partial<DesktopWindowPrefs>) => Promise<DesktopWindowPrefs>;
+  updatePrefs: (patch: DesktopWindowPrefsPatch) => Promise<DesktopWindowPrefs>;
   hide: (options?: { restorePreviousApp?: boolean }) => Promise<boolean>;
   show: () => Promise<boolean>;
   toggle: () => Promise<boolean>;
@@ -440,26 +453,39 @@ export const getLocalAppFallbackIcon = (title: string): string => {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 };
 
-export const listChromeProfiles = async (): Promise<ChromeProfileInfo[]> => {
+export const getLocalSpaceKey = (
+  userEmail?: string | null,
+  activeSlotId?: string | null
+): string => {
+  const email = (userEmail || "").trim().toLowerCase();
+  if (email) return email;
+  return (activeSlotId || "default").trim() || "default";
+};
+
+export const listChromeProfiles = async (
+  forceRefresh = false
+): Promise<ChromeProfileInfo[]> => {
   const launcher = getDesktopLauncher();
   if (!launcher?.listChromeProfiles) return [];
   try {
-    return await launcher.listChromeProfiles();
+    return await launcher.listChromeProfiles(forceRefresh);
   } catch {
     return [];
   }
 };
 
-export const getBrowserEnvironment = async (): Promise<BrowserEnvironmentInfo> => {
+export const getBrowserEnvironment = async (
+  forceRefresh = false
+): Promise<BrowserEnvironmentInfo> => {
   const launcher = getDesktopLauncher();
   if (launcher?.getBrowserEnv) {
     try {
-      return await launcher.getBrowserEnv();
+      return await launcher.getBrowserEnv(forceRefresh);
     } catch {
       // fall through
     }
   }
-  const profiles = await listChromeProfiles();
+  const profiles = await listChromeProfiles(forceRefresh);
   return {
     defaultBrowserId: null,
     defaultBrowserName: null,
@@ -484,20 +510,39 @@ export const formatChromeProfileOptionLabel = (
   return `${prefix}${profile.name} (${profile.directory})`;
 };
 
+export interface MatchChromeProfileOptions {
+  preferredBrowserId?: string | null;
+  isLocalOverride?: boolean;
+}
+
 export const findMatchingLocalChromeProfile = (
   profiles: ChromeProfileInfo[],
   ref: ChromeProfileRef | null | undefined,
-  spaceEmail?: string | null
+  spaceEmail?: string | null,
+  options?: MatchChromeProfileOptions
 ): ChromeProfileInfo | null => {
   if (!profiles.length) return null;
   if (ref?.mode === "system") return null;
 
   const norm = (v?: string | null) => String(v || "").trim().toLowerCase();
-  const pickBest = (matches: ChromeProfileInfo[], preferredBrowserId?: string) => {
+  const devicePreferredId = (options?.preferredBrowserId || "").trim() || null;
+  const isLocalOverride = Boolean(options?.isLocalOverride);
+
+  const pickBest = (matches: ChromeProfileInfo[], cloudBrowserId?: string) => {
     if (!matches.length) return null;
-    if (preferredBrowserId) {
-      const exact = matches.find((m) => m.browserId === preferredBrowserId);
-      if (exact) return exact;
+    if (isLocalOverride && cloudBrowserId) {
+      const exactLocal = matches.find((m) => m.browserId === cloudBrowserId);
+      if (exactLocal) return exactLocal;
+    }
+    if (devicePreferredId) {
+      const byDevicePref = matches.find((m) => m.browserId === devicePreferredId);
+      if (byDevicePref) return byDevicePref;
+    }
+    const byOsDefault = matches.find((m) => m.isDefaultBrowser);
+    if (byOsDefault) return byOsDefault;
+    if (cloudBrowserId) {
+      const byCloud = matches.find((m) => m.browserId === cloudBrowserId);
+      if (byCloud) return byCloud;
     }
     return matches[0];
   };
@@ -509,13 +554,20 @@ export const findMatchingLocalChromeProfile = (
     return pickBest(matches);
   }
 
-  const prefBrowserId = ref.browserId || undefined;
+  const refBrowserId = ref.browserId || undefined;
   const refEmail = norm(ref.email);
   const refName = norm(ref.name);
 
+  if (isLocalOverride && refBrowserId && ref.directory) {
+    const exactLocal = profiles.find(
+      (p) => p.browserId === refBrowserId && p.directory === ref.directory
+    );
+    if (exactLocal) return exactLocal;
+  }
+
   if (refEmail) {
     const byEmail = profiles.filter((p) => norm(p.email) === refEmail);
-    const match = pickBest(byEmail, prefBrowserId);
+    const match = pickBest(byEmail, refBrowserId);
     if (match) return match;
   }
 
@@ -523,7 +575,7 @@ export const findMatchingLocalChromeProfile = (
     const byName = profiles.filter(
       (p) => norm(p.name) === refName || norm(p.gaiaName) === refName
     );
-    const match = pickBest(byName, prefBrowserId);
+    const match = pickBest(byName, refBrowserId);
     if (match) return match;
   }
 
@@ -536,7 +588,7 @@ export const findMatchingLocalChromeProfile = (
       }
       return true;
     });
-    const match = pickBest(byDir, prefBrowserId);
+    const match = pickBest(byDir, refBrowserId);
     if (match) return match;
   }
 
