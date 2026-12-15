@@ -57,9 +57,8 @@ if (!hasLock) {
 }
 
 // On KDE Plasma Wayland, running through XWayland (--ozone-platform=x11) enables:
-// 1. Native 60 FPS GPU KWin Gaussian blur behind the window (_KDE_NET_WM_BLUR_BEHIND_REGION)
-// 2. Reliable global shortcuts (Alt+Space) across all apps
-// 3. Exact active-monitor centering via KWin
+// 1. Reliable global shortcuts (Alt+Space) across all apps
+// 2. Exact active-monitor centering via KWin
 const NEEDS_KDE_X11_RELAUNCH =
   hasLock &&
   !IS_SMOKE_TEST &&
@@ -83,14 +82,6 @@ if (NEEDS_KDE_X11_RELAUNCH) {
   app.exit(0);
 }
 
-const USING_X11_ON_LINUX =
-  process.platform === "linux" &&
-  Boolean(process.env.DISPLAY) &&
-  (process.env.XDG_SESSION_TYPE === "x11" ||
-    process.env.ELECTRON_OZONE_PLATFORM_HINT === "x11" ||
-    process.argv.some((a) => a.startsWith("--ozone-platform=x11")));
-
-const HAS_KDE_NATIVE_BLUR = IS_KDE_LINUX && USING_X11_ON_LINUX;
 const IS_KDE_WAYLAND =
   IS_KDE_LINUX && process.env.XDG_SESSION_TYPE === "wayland";
 
@@ -353,87 +344,6 @@ function getDesktopPrefsPath() {
   return path.join(app.getPath("userData"), "desktop-prefs.json");
 }
 
-function isWindows11() {
-  if (process.platform !== "win32") return false;
-  try {
-    const parts = os.release().split(".");
-    const build = parseInt(parts[2] || "0", 10);
-    return build >= 22000;
-  } catch {
-    return false;
-  }
-}
-
-function hasNativeOsBlur() {
-  return process.platform === "darwin" || isWindows11() || HAS_KDE_NATIVE_BLUR;
-}
-
-/**
- * Builds an exact 15-rectangle (60 cardinals, <= 64 xprop limit) rounded-corner
- * blur region so KWin GPU-blurs ONLY inside the rounded glass card.
- */
-function buildRoundedBlurRegion(w, h, radius = 22) {
-  const rad = Math.min(radius, Math.floor(w / 2), Math.floor(h / 2));
-  const steps = 7;
-  const rects = [];
-
-  for (let i = 0; i < steps; i++) {
-    const y0 = Math.round((i * rad) / steps);
-    const y1 = Math.round(((i + 1) * rad) / steps);
-    const bandH = Math.max(1, y1 - y0);
-    const yMid = rad - (y0 + bandH / 2);
-    const dx = Math.ceil(rad - Math.sqrt(Math.max(0, rad * rad - yMid * yMid)));
-    rects.push(dx, y0, Math.max(1, w - dx * 2), bandH);
-  }
-
-  rects.push(0, rad, w, Math.max(1, h - rad * 2));
-
-  for (let i = 0; i < steps; i++) {
-    const y0 = Math.round((i * rad) / steps);
-    const y1 = Math.round(((i + 1) * rad) / steps);
-    const bandH = Math.max(1, y1 - y0);
-    const yMid = y0 + bandH / 2;
-    const dx = Math.ceil(rad - Math.sqrt(Math.max(0, rad * rad - yMid * yMid)));
-    rects.push(dx, h - rad + y0, Math.max(1, w - dx * 2), bandH);
-  }
-
-  return rects.join(",");
-}
-
-function applyKdeBlurRegion(win) {
-  if (!HAS_KDE_NATIVE_BLUR || !win || win.isDestroyed()) return;
-  if (desktopPrefs?.windowMode !== "launcher") return;
-  try {
-    const buf = win.getNativeWindowHandle();
-    if (!buf || buf.length < 4) return;
-    const xid = buf.readUInt32LE(0);
-    if (!xid || xid <= 1) return;
-
-    const [w, h] = win.getContentSize();
-    const region = buildRoundedBlurRegion(w, h, 22);
-    execFile(
-      "xprop",
-      [
-        "-id",
-        String(xid),
-        "-f",
-        "_KDE_NET_WM_BLUR_BEHIND_REGION",
-        "32c",
-        "-set",
-        "_KDE_NET_WM_BLUR_BEHIND_REGION",
-        region,
-      ],
-      (err) => {
-        if (err) {
-          console.warn("Could not apply KWin blur region:", err.message);
-        }
-      }
-    );
-  } catch (err) {
-    console.warn("applyKdeBlurRegion failed:", err?.message || err);
-  }
-}
-
 function sanitizeLocalProfileRef(raw) {
   if (!raw || typeof raw !== "object") return null;
   const mode = raw.mode === "system" || raw.mode === "profile" || raw.mode === "auto" ? raw.mode : null;
@@ -461,12 +371,11 @@ function sanitizeLocalProfileMap(raw) {
 
 function getDefaultDesktopPrefs() {
   return {
-    windowMode: "launcher", // "launcher" (floating Spotlight/Apps glass panel) | "window" (standard window)
+    windowMode: "launcher", // "launcher" (floating Spotlight/Apps panel) | "window" (standard window)
     shortcut: process.platform === "darwin" ? "Option+Space" : "Alt+Space",
     autoHideOnBlur: true,
     autoHideOnLaunch: true,
     openAtLogin: false,
-    glassOpacity: hasNativeOsBlur() ? 0.34 : 0.62,
     preferredBrowserId: null, // null = OS default browser; or "chrome", "brave", "edge", "arc", "vivaldi", "chromium"
     localSpaceProfiles: {},
     localLinkProfiles: {},
@@ -510,10 +419,6 @@ function loadDesktopPrefs() {
   try {
     const raw = fs.readFileSync(getDesktopPrefsPath(), "utf8");
     const parsed = JSON.parse(raw);
-    const parsedOpacity =
-      typeof parsed.glassOpacity === "number" && Number.isFinite(parsed.glassOpacity)
-        ? Math.min(0.88, Math.max(0.10, parsed.glassOpacity))
-        : defaults.glassOpacity;
     return {
       windowMode: parsed.windowMode === "window" ? "window" : "launcher",
       shortcut:
@@ -530,7 +435,6 @@ function loadDesktopPrefs() {
         typeof parsed.openAtLogin === "boolean"
           ? parsed.openAtLogin
           : defaults.openAtLogin,
-      glassOpacity: parsedOpacity,
       preferredBrowserId:
         typeof parsed.preferredBrowserId === "string" && parsed.preferredBrowserId.trim()
           ? parsed.preferredBrowserId.trim()
@@ -557,7 +461,6 @@ function saveDesktopPrefs(next) {
 function getPrefsPayload() {
   return {
     ...desktopPrefs,
-    hasNativeBlur: hasNativeOsBlur(),
     registeredShortcut,
     shortcutError,
   };
@@ -816,9 +719,6 @@ function showMainWindow() {
   }
 
   mainWindow.focus();
-  if (HAS_KDE_NATIVE_BLUR && isLauncher) {
-    setTimeout(() => applyKdeBlurRegion(mainWindow), 50);
-  }
   if (mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("desktop:window:shown");
   }
@@ -1221,7 +1121,6 @@ function createMainWindow({ showImmediately = true } = {}) {
     backgroundThrottling: false,
   };
 
-  const win11Acrylic = isWindows11();
   const initialDisplay = getDisplayAtCursor();
   const initialBounds = isLauncher
     ? computeCenteredBoundsForDisplay(
@@ -1247,7 +1146,7 @@ function createMainWindow({ showImmediately = true } = {}) {
         minHeight: 440,
         title: "LaunchPad",
         frame: false,
-        transparent: !win11Acrylic,
+        transparent: true,
         backgroundColor: "#00000000",
         hasShadow: true,
         roundedCorners: true,
@@ -1257,17 +1156,6 @@ function createMainWindow({ showImmediately = true } = {}) {
         fullscreenable: false,
         show: false,
         icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
-        ...(process.platform === "darwin"
-          ? {
-              vibrancy: "under-window",
-              visualEffectState: "active",
-            }
-          : {}),
-        ...(win11Acrylic
-          ? {
-              backgroundMaterial: "acrylic",
-            }
-          : {}),
         webPreferences: basePrefs,
       }
     : {
@@ -1352,26 +1240,12 @@ function createMainWindow({ showImmediately = true } = {}) {
   });
 
   let saveTimer = null;
-  let blurResizeTimer = null;
   const scheduleSave = () => {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => saveWindowState(win), 300);
   };
-  const scheduleBlurRegion = () => {
-    if (!HAS_KDE_NATIVE_BLUR || desktopPrefs?.windowMode !== "launcher") return;
-    if (blurResizeTimer) clearTimeout(blurResizeTimer);
-    blurResizeTimer = setTimeout(() => applyKdeBlurRegion(win), 80);
-  };
 
-  win.on("resize", () => {
-    scheduleSave();
-    scheduleBlurRegion();
-  });
-  win.on("show", () => {
-    if (HAS_KDE_NATIVE_BLUR && desktopPrefs?.windowMode === "launcher") {
-      setTimeout(() => applyKdeBlurRegion(win), 50);
-    }
-  });
+  win.on("resize", scheduleSave);
   win.on("move", scheduleSave);
   win.on("maximize", scheduleSave);
   win.on("unmaximize", scheduleSave);
@@ -1514,9 +1388,6 @@ async function updateDesktopPrefs(patch) {
       ? { autoHideOnLaunch: patch.autoHideOnLaunch }
       : {}),
     ...(typeof patch.openAtLogin === "boolean" ? { openAtLogin: patch.openAtLogin } : {}),
-    ...(typeof patch.glassOpacity === "number" && Number.isFinite(patch.glassOpacity)
-      ? { glassOpacity: Math.min(0.88, Math.max(0.10, patch.glassOpacity)) }
-      : {}),
     ...(patch.preferredBrowserId === null || typeof patch.preferredBrowserId === "string"
       ? {
           preferredBrowserId:

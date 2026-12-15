@@ -91,13 +91,6 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
   const lastWheelSwitchRef = useRef(0);
 
   const isMac = isMacPlatform();
-  const hasNativeBlur = Boolean(desktopPrefs.hasNativeBlur);
-  const glassOpacity =
-    typeof desktopPrefs.glassOpacity === "number"
-      ? desktopPrefs.glassOpacity
-      : hasNativeBlur
-      ? 0.34
-      : 0.62;
 
   // Pause auto-hide while AddAccountModal is open
   useEffect(() => {
@@ -504,42 +497,40 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     void getDesktopWindow()?.updatePrefs({ windowMode: "window" });
   };
 
-  // Authentic macOS Tahoe Liquid Glass material:
-  // When native OS GPU blur is active (macOS vibrancy, Win11 acrylic, KDE KWin blur),
-  // keep the tint clean & subtle with a single razor-thin specular rim (no harsh double outline).
-  const glassTintStyle: React.CSSProperties = {
-    backgroundColor: `rgba(30, 32, 38, ${glassOpacity})`,
+  // Self-contained opaque dark obsidian panel with internal blurred wallpaper aura
+  // (100% independent of OS compositor blur / KDE KWin / Windows Acrylic / macOS Vibrancy).
+  const panelSurfaceStyle: React.CSSProperties = {
+    backgroundColor: "#16181f",
     boxShadow:
-      "inset 0 0.75px 0 0 rgba(255, 255, 255, 0.34), inset 0 -0.5px 0 0 rgba(255, 255, 255, 0.08), inset 0 0 0 0.75px rgba(255, 255, 255, 0.14)",
+      "inset 0 1px 0 0 rgba(255, 255, 255, 0.20), inset 0 -1px 0 0 rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.12)",
   };
 
   return (
     <div className="h-screen w-screen bg-transparent overflow-hidden select-none">
-      {/* Main macOS Liquid Glass Floating Panel (fills 100% of window so native OS blur matches exact rounded corners) */}
+      {/* Main Floating Panel (100% self-contained surface inside rounded corners) */}
       <div
-        style={glassTintStyle}
+        style={panelSurfaceStyle}
         className="relative isolate h-full w-full rounded-[22px] overflow-hidden flex flex-col text-white"
       >
-        {/* Fallback blurred wallpaper aura ONLY when OS lacks native compositor blur */}
-        {!hasNativeBlur && backgroundImage && (
+        {/* Subtle internal blurred wallpaper aura (rendered entirely inside the app) */}
+        {backgroundImage && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center scale-125 blur-3xl saturate-150 transition-opacity duration-500"
+            className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center scale-125 blur-3xl saturate-125 transition-opacity duration-500"
             style={{
               backgroundImage: `url('${backgroundImage}')`,
-              opacity: Math.min(0.38, Math.max(0.16, glassOpacity * 0.52)),
+              opacity: 0.22,
             }}
           />
         )}
 
-        {/* Subtle Liquid Glass Top Specular Sheen */}
+        {/* Subtle Top Specular Sheen */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0"
           style={{
-            background: hasNativeBlur
-              ? "linear-gradient(180deg, rgba(255,255,255,0.10) 0%, rgba(255,255,255,0.02) 22%, rgba(0,0,0,0.00) 60%, rgba(0,0,0,0.08) 100%)"
-              : "linear-gradient(150deg, rgba(255,255,255,0.20) 0%, rgba(255,255,255,0.05) 26%, rgba(255,255,255,0.01) 60%, rgba(255,255,255,0.08) 100%)",
+            background:
+              "linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0.02) 24%, rgba(0,0,0,0.04) 60%, rgba(0,0,0,0.22) 100%)",
           }}
         />
 
@@ -708,7 +699,7 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
                 >
                   <span className="flex items-center gap-2.5">
                     <Sparkles size={14} className="text-emerald-400" />
-                    Escritorio y cristal
+                    Ajustes de escritorio
                   </span>
                   {desktopUpdateState?.currentVersion && (
                     <span className="text-[10px] font-mono text-white/50">

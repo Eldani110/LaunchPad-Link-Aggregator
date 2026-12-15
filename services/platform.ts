@@ -120,8 +120,6 @@ export interface DesktopWindowPrefs {
   autoHideOnBlur: boolean;
   autoHideOnLaunch: boolean;
   openAtLogin: boolean;
-  glassOpacity?: number;
-  hasNativeBlur?: boolean;
   preferredBrowserId?: string | null;
   localSpaceProfiles?: Record<string, ChromeProfileRef>;
   localLinkProfiles?: Record<string, ChromeProfileRef>;
