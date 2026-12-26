@@ -42,13 +42,19 @@ export const AccountTabsBar: React.FC<AccountTabsBarProps> = React.memo(
     const wheelAccumRef = useRef(0);
     const lastWheelSwitchRef = useRef(0);
 
-    // Auto-scroll active tab into view
+    // Auto-scroll active tab into view (only the tab strip — scrollIntoView would also
+    // scroll every ancestor container and shift the whole layout)
     useEffect(() => {
       if (!activeSlotId) return;
+      const strip = stripRef.current;
       const el = tabRefs.current.get(activeSlotId);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-      }
+      if (!strip || !el) return;
+      const s = strip.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      strip.scrollTo({
+        left: strip.scrollLeft + (r.left - s.left) - (s.width - r.width) / 2,
+        behavior: "smooth",
+      });
     }, [activeSlotId, accounts.length]);
 
     // Mouse wheel over the accounts bar switches spaces rapidly

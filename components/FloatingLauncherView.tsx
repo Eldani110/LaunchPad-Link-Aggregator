@@ -87,6 +87,7 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
   const profileStripRef = useRef<HTMLDivElement>(null);
   const profileButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const listRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const listScrollRef = useRef<HTMLDivElement>(null);
   const wheelAccumRef = useRef(0);
   const lastWheelSwitchRef = useRef(0);
 
@@ -134,13 +135,20 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
     return () => window.removeEventListener("mousedown", handleOutside);
   }, [menuOpen]);
 
-  // Auto-center active profile bubble when switching spaces
+  // Auto-center active profile bubble when switching spaces.
+  // NOTE: never use scrollIntoView() here — it also scrolls every ancestor
+  // (including the overflow-hidden panel), shifting the whole launcher sideways.
   useEffect(() => {
     if (!activeSlotId) return;
+    const strip = profileStripRef.current;
     const btn = profileButtonRefs.current.get(activeSlotId);
-    if (btn) {
-      btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-    }
+    if (!strip || !btn) return;
+    const s = strip.getBoundingClientRect();
+    const r = btn.getBoundingClientRect();
+    strip.scrollTo({
+      left: strip.scrollLeft + (r.left - s.left) - (s.width - r.width) / 2,
+      behavior: "smooth",
+    });
   }, [activeSlotId, accounts.length]);
 
   // Mouse wheel over the profile bubbles row switches spaces rapidly
@@ -296,9 +304,15 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
 
   useEffect(() => {
     if (layoutMode !== "list") return;
+    const container = listScrollRef.current;
     const row = listRowRefs.current.get(selectedListIndex);
-    if (row) {
-      row.scrollIntoView({ block: "nearest" });
+    if (!container || !row) return;
+    const c = container.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (r.top < c.top) {
+      container.scrollTop += r.top - c.top - 4;
+    } else if (r.bottom > c.bottom) {
+      container.scrollTop += r.bottom - c.bottom + 4;
     }
   }, [layoutMode, selectedListIndex]);
 
@@ -877,7 +891,7 @@ export const FloatingLauncherView: React.FC<FloatingLauncherViewProps> = ({
         )}
 
         {/* Main Content Area: Grid View or Liquid Glass List View */}
-        <div className="flex-1 overflow-y-auto px-6 py-3.5">
+        <div ref={listScrollRef} className="flex-1 overflow-y-auto px-6 py-3.5">
           {displayedCategories.length === 0 && displayedLinks.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-white/55 gap-3 py-10">
               <p className="text-sm drop-shadow-sm">
